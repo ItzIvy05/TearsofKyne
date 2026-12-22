@@ -12,19 +12,13 @@ namespace Settings {
     inline constexpr const char* FILL_METHOD_NAMES[3] = {"Hotkey", "Power", "Waterskin"};
 
     inline constexpr const char* PLUGIN_NAME = "Tears of Kyne.esp";
-    inline constexpr float WATER_SCAN_RADIUS = 100.0f;
-    inline constexpr int UPDATE_INTERVAL_SEC = 8;
-
-    inline constexpr std::uint32_t DEFAULT_FILL_KEY = RE::BSKeyboardDevice::Key::kR;
-    inline constexpr std::uint32_t DEFAULT_TOGGLE_WIDGET_KEY = RE::BSKeyboardDevice::Key::kH;
 
     inline constexpr int DEFAULT_HUD_X = 24;
     inline constexpr int DEFAULT_HUD_Y = 330;
-    inline constexpr int DEFAULT_WIDGET_SCALE = 100;
 
     inline constexpr std::uint32_t SERIAL_UID = 'WTRN';
     inline constexpr std::uint32_t SERIAL_RECORD = 'THST';
-    inline constexpr std::uint32_t SERIAL_VER = 3;
+    inline constexpr std::uint32_t SERIAL_VER = 4;
 
     inline constexpr float DEATH_HOURS_WITHOUT_WATER = 120.0f;
 
@@ -32,12 +26,12 @@ namespace Settings {
     inline float g_thirstRate = DIFFICULTY_RATES[1];
     inline float g_drinkAmount = DRINK_AMOUNTS[1];
 
-    inline std::uint32_t g_fillKey = DEFAULT_FILL_KEY;
-    inline std::uint32_t g_toggleWidgetKey = DEFAULT_TOGGLE_WIDGET_KEY;
+    inline std::uint32_t g_fillKey = RE::BSKeyboardDevice::Key::kR;
+    inline std::uint32_t g_toggleWidgetKey = RE::BSKeyboardDevice::Key::kH;
 
     inline int g_hudX = DEFAULT_HUD_X;
     inline int g_hudY = DEFAULT_HUD_Y;
-    inline int g_widgetScale = DEFAULT_WIDGET_SCALE;
+    inline int g_widgetScale = 100;
     inline bool g_hudVisible = true;
     inline bool g_widgetAutoHide = false;
     inline int g_widgetHoldSeconds = 5;
@@ -60,22 +54,18 @@ namespace Settings {
     inline int g_survivalWidgetY[SURVIVAL_WIDGET_COUNT] = {330, 330, 330};
     inline int g_survivalWidgetScale[SURVIVAL_WIDGET_COUNT] = {100, 100, 100};
 
-    inline constexpr float DEFAULT_PERK_RATE_REDUCTION = 50.0f;
     inline bool g_enablePerkGate = false;
     inline std::string g_perkForms = "";
-    inline float g_perkRateReduction = DEFAULT_PERK_RATE_REDUCTION;
+    inline float g_perkRateReduction = 50.0f;
     inline bool g_useKynesEmbraceGlobal = false;
-    inline std::atomic<bool> g_perkFormsDirty = false;
 
     inline bool g_enableLogging = false;
 
     void ApplyDifficulty(Difficulty difficulty);
-    int ParsePerkForms();
-    [[nodiscard]] int GetParsedPerkCount();
-    [[nodiscard]] int GetRequestedPerkCount();
+    void ParsePerkForms();
+    [[nodiscard]] bool HasGatePerk();
     [[nodiscard]] bool PlayerHasGatePerk();
     [[nodiscard]] std::string GetKeyName(std::uint32_t scanCode);
-    [[nodiscard]] bool TryParseKeyName(std::string value, std::uint32_t& out);
     void LoadFromINI();
     void SaveToINI();
 }

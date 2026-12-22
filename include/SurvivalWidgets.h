@@ -5,9 +5,9 @@ namespace SurvivalWidgets {
     void Notify();
     void Refresh();
     void ResetSession();
-    void TickAutoHide();
     void NotifyMenuEvent(const char* menuName, bool opening);
 
+    [[nodiscard]] const RE::TESGlobal* GetSurvivalModeToggle();
     [[nodiscard]] bool IsAvailable();
     [[nodiscard]] bool IsNeedAvailable(int index);
     [[nodiscard]] const char* GetLabel(int index);

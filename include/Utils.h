@@ -2,15 +2,16 @@
 
 namespace WaterskinUtils {
     void Initialize();
-    void TryFill(RE::TESBoundObject* skin = nullptr);
-    [[nodiscard]] bool TryFillFromActivator(RE::TESObjectREFR* activatedRef, RE::TESObjectREFR* actionRef);
-    [[nodiscard]] bool IsNearWater();
-    void QueueStartingWaterskin();
-    void CancelPendingStartingWaterskin();
-    void OnInGameSessionReady();
-    void OnObjectEquipped(RE::FormID baseObjectFormID, RE::TESObjectREFR* actorRef);
+    void TryFill();
+    void OnPlayerAnimation(const RE::BSFixedString& tag);
+    void OnMenuClosed();
+    void CancelFill();
+    void TryFillFromActivator(RE::TESObjectREFR* activatedRef, RE::TESObjectREFR* actionRef);
+    [[nodiscard]] bool AllowDrink(RE::AlchemyItem* drink);
+    void OnDrink(RE::AlchemyItem* drink);
+    void RestoreStoredOrGiveDefaultBottle();
     void SetSystemEnabled(bool enabled);
+    void SyncWithSystem();
     void SyncFillPower();
     void SyncDirtyWater();
-    void SyncEnableGlobals(bool enabled);
 }

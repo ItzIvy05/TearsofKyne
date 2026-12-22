@@ -1,281 +1,115 @@
 #include "Settings.h"
 
-#include <Windows.h>
-
-#include <algorithm>
 #include <climits>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <vector>
+#include <variant>
 
 #include <ClibUtil/hotkeys.hpp>
 
 namespace Settings {
     namespace {
-        bool TryParseUInt(std::string value, std::uint32_t& out) {
-            clib_util::string::trim(value);
-            if (value.empty()) return false;
-            try {
-                std::size_t index = 0;
-                const auto parsed = std::stoul(value, &index, 0);
-                if (index != value.size()) return false;
-                out = static_cast<std::uint32_t>(parsed);
-                return true;
-            } catch (...) {
-                return false;
+        constexpr const char* INI_PATH = "Data/SKSE/Plugins/TearsOfKyne.ini";
+
+        RE::BGSPerk* g_gatePerk = nullptr;
+
+        struct Entry {
+            std::string key;
+            std::variant<bool*, int*, float*, std::uint32_t*, std::string*, Difficulty*, FillMethod*> target;
+            double min = INT_MIN;
+            double max = INT_MAX;
+        };
+
+        // one row per ini setting, in the order a new ini gets written
+        std::vector<Entry> GetEntries() {
+            std::vector<Entry> entries = {
+                {"bEnableTears", &g_enableTears},
+                {"bEnableTearsWithSM", &g_enableTearsWithSM},
+                {"Difficulty", &g_difficulty},
+                {"bPauseNeedsInJail", &g_pauseNeedsInJail},
+                {"bDisableForVampire", &g_disableForVampire},
+                {"bDeathByDehydration", &g_deathByDehydration},
+                {"bReuseBottles", &g_reuseBottles},
+                {"fBottleQuench", &g_bottleQuench, 15, 75},
+                {"bEnableDirtyWater", &g_enableDirtyWater},
+                {"fRiskLow", &g_riskLow, 0, 100},
+                {"fRiskFoul", &g_riskFoul, 0, 100},
+                {"bEnablePerkGate", &g_enablePerkGate},
+                {"sPerkForms", &g_perkForms},
+                {"fPerkRateReduction", &g_perkRateReduction, 15, 75},
+                {"bUseKynesEmbraceGlobal", &g_useKynesEmbraceGlobal},
+                {"bHudVisible", &g_hudVisible},
+                {"HudX", &g_hudX},
+                {"HudY", &g_hudY},
+                {"WidgetScale", &g_widgetScale, 10, 150},
+                {"bWidgetAutoHide", &g_widgetAutoHide},
+                {"WidgetHoldSeconds", &g_widgetHoldSeconds, 3, 60},
+                {"FillKey", &g_fillKey},
+                {"ToggleWidgetKey", &g_toggleWidgetKey},
+                {"iFillMethod", &g_fillMethod, 0, 2},
+                {"bEnableLogging", &g_enableLogging},
+            };
+
+            constexpr const char* survivalNames[SURVIVAL_WIDGET_COUNT] = {"Cold", "Hunger", "Exhaustion"};
+            for (int i = 0; i < SURVIVAL_WIDGET_COUNT; ++i) {
+                const auto prefix = std::string("SurvivalWidget") + survivalNames[i];
+                entries.push_back({prefix + "Enabled", &g_survivalWidgetEnabled[i]});
+                entries.push_back({prefix + "X", &g_survivalWidgetX[i]});
+                entries.push_back({prefix + "Y", &g_survivalWidgetY[i]});
+                entries.push_back({prefix + "Scale", &g_survivalWidgetScale[i], 10, 150});
             }
+            return entries;
         }
 
-        bool ParseBool(std::string value, bool fallback) {
-            clib_util::string::trim(value);
-            value = clib_util::string::toupper(value);
-            if (value == "1" || value == "TRUE" || value == "YES" || value == "ON") return true;
-            if (value == "0" || value == "FALSE" || value == "NO" || value == "OFF") return false;
-            return fallback;
-        }
+        // a value that can't be read keeps the default
+        struct Reader {
+            const Entry& entry;
+            const std::string& value;
 
-        template <class T>
-        void ReadNumber(const std::string& value, T& out, T min, T max) {
-            try {
-                out = std::clamp(clib_util::string::to_num<T>(value), min, max);
-            } catch (...) {
-            }
-        }
-
-        std::string GetINIPath() {
-            wchar_t modulePath[MAX_PATH]{};
-            const HMODULE module = GetModuleHandleW(L"Tears of Kyne.dll");
-            if (!module) {
-                logger::error("[Settings] Could not get module handle for Tears of Kyne.dll");
-                return {};
-            }
-            const DWORD length = GetModuleFileNameW(module, modulePath, MAX_PATH);
-            if (length == 0 || length == MAX_PATH) {
-                logger::error("[Settings] Could not get module file path");
-                return {};
-            }
-            return (std::filesystem::path(modulePath).parent_path() / L"TearsOfKyne.ini").string();
-        }
-
-        void ResetDefaults() {
-            ApplyDifficulty(Difficulty::Medium);
-            g_fillKey = DEFAULT_FILL_KEY;
-            g_toggleWidgetKey = DEFAULT_TOGGLE_WIDGET_KEY;
-            g_hudX = DEFAULT_HUD_X;
-            g_hudY = DEFAULT_HUD_Y;
-            g_widgetScale = DEFAULT_WIDGET_SCALE;
-            g_hudVisible = true;
-            g_widgetAutoHide = false;
-            g_widgetHoldSeconds = 5;
-            g_pauseNeedsInJail = true;
-            g_disableForVampire = true;
-            g_deathByDehydration = false;
-            g_enableTears = true;
-            g_enableTearsWithSM = false;
-            g_fillMethod = FillMethod::Hotkey;
-            g_enableDirtyWater = false;
-            g_riskLow = 15.0f;
-            g_riskFoul = 90.0f;
-            g_bottleQuench = 50.0f;
-            g_reuseBottles = true;
-            g_enablePerkGate = false;
-            g_perkForms = "";
-            g_perkRateReduction = DEFAULT_PERK_RATE_REDUCTION;
-            g_useKynesEmbraceGlobal = false;
-            g_enableLogging = false;
-        }
-    }
-
-    void ApplyDifficulty(Difficulty difficulty) {
-        const auto index = static_cast<int>(difficulty);
-        g_difficulty = difficulty;
-        g_thirstRate = DIFFICULTY_RATES[index];
-        g_drinkAmount = DRINK_AMOUNTS[index];
-    }
-
-    namespace {
-        std::vector<RE::BGSPerk*> g_parsedPerks;
-        int g_requestedPerkCount = 0;
-    }
-
-    int ParsePerkForms() {
-        g_parsedPerks.clear();
-        g_requestedPerkCount = 1;
-
-        auto* dataHandler = RE::TESDataHandler::GetSingleton();
-        if (!dataHandler) {
-            return 0;
-        }
-
-        if (g_perkForms.empty()) {
-            return 0;
-        }
-
-        auto entry = clib_util::string::split(g_perkForms, ",").front();
-        clib_util::string::trim(entry);
-
-        const auto parts = clib_util::string::split(entry, "|");
-        if (parts.size() < 2 || parts[0].empty() || parts[1].empty()) {
-            return 0;
-        }
-
-        RE::FormID localID = 0;
-        try {
-            localID = clib_util::string::to_num<RE::FormID>(parts[1], true);
-        } catch (...) {
-            return 0;
-        }
-
-        if (auto* perk = dataHandler->LookupForm<RE::BGSPerk>(localID, parts[0])) {
-            g_parsedPerks.push_back(perk);
-        }
-
-        logger::info("[Settings] Perk gate: {}/{} perks parsed.", static_cast<int>(g_parsedPerks.size()), g_requestedPerkCount);
-        return static_cast<int>(g_parsedPerks.size());
-    }
-
-    int GetParsedPerkCount() { return static_cast<int>(g_parsedPerks.size()); }
-    int GetRequestedPerkCount() { return g_requestedPerkCount; }
-
-    bool PlayerHasGatePerk() {
-        if (g_parsedPerks.empty()) return false;
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player) return false;
-        for (auto* perk : g_parsedPerks) {
-            if (perk && player->HasPerk(perk)) return true;
-        }
-        return false;
-    }
-
-    std::string GetKeyName(std::uint32_t scanCode) {
-        if (scanCode == 0) return "Unbound";
-        try {
-            return clib_util::string::toupper(clib_util::hotkeys::details::GetNameByKey(scanCode));
-        } catch (const std::range_error&) {
-            return std::format("0x{:02X}", scanCode);
-        }
-    }
-
-    bool TryParseKeyName(std::string value, std::uint32_t& out) {
-        clib_util::string::trim(value);
-        if (value.empty()) return false;
-        try {
-            out = clib_util::hotkeys::details::GetKeyByName(clib_util::string::tolower(value));
-            return true;
-        } catch (const std::range_error&) {
-            return TryParseUInt(value, out);
-        }
-    }
-
-    void LoadFromINI() {
-        ResetDefaults();
-
-        const auto path = GetINIPath();
-        if (path.empty()) {
-            logger::warn("[Settings] Could not determine INI path. Using defaults.");
-            return;
-        }
-
-        std::ifstream file(path);
-        if (!file.is_open()) {
-            logger::info("[Settings] INI not found at '{}'. Creating defaults.", path);
-            SaveToINI();
-            return;
-        }
-
-        bool hasFillMethod = false;
-        bool legacyFillPower = false;
-
-        std::string line;
-        while (std::getline(file, line)) {
-            if (const auto comment = line.find(';'); comment != std::string::npos) line.erase(comment);
-            clib_util::string::trim(line);
-            if (line.empty() || line.front() == '[') continue;
-
-            const auto equals = line.find('=');
-            if (equals == std::string::npos) continue;
-
-            std::string key = line.substr(0, equals);
-            std::string value = line.substr(equals + 1);
-            clib_util::string::trim(key);
-            clib_util::string::trim(value);
-
-            std::uint32_t parsedKey = 0;
-
-            if (key == "FillKey") {
-                if (TryParseKeyName(value, parsedKey)) g_fillKey = parsedKey;
-            } else if (key == "ToggleWidgetKey") {
-                if (value == "0" || clib_util::string::toupper(value) == "UNBOUND") {
-                    g_toggleWidgetKey = 0;
-                } else if (TryParseKeyName(value, parsedKey)) {
-                    g_toggleWidgetKey = parsedKey;
-                }
-            } else if (key == "HudX") {
-                ReadNumber(value, g_hudX, INT_MIN, INT_MAX);
-            } else if (key == "HudY") {
-                ReadNumber(value, g_hudY, INT_MIN, INT_MAX);
-            } else if (key == "WidgetScale") {
-                ReadNumber(value, g_widgetScale, 10, 150);
-            } else if (key == "bHudVisible") {
-                g_hudVisible = ParseBool(value, true);
-            } else if (key == "bWidgetAutoHide") {
-                g_widgetAutoHide = ParseBool(value, false);
-            } else if (key == "WidgetHoldSeconds") {
-                ReadNumber(value, g_widgetHoldSeconds, 3, 60);
-            } else if (key == "bPauseNeedsInJail") {
-                g_pauseNeedsInJail = ParseBool(value, true);
-            } else if (key == "bDisableForVampire") {
-                g_disableForVampire = ParseBool(value, true);
-            } else if (key == "bDeathByDehydration") {
-                g_deathByDehydration = ParseBool(value, false);
-            } else if (key == "bEnableTears") {
-                g_enableTears = ParseBool(value, true);
-            } else if (key == "bEnableTearsWithSM") {
-                g_enableTearsWithSM = ParseBool(value, false);
-            } else if (key == "iFillMethod") {
+            template <class T>
+            void ReadNumber(T& out) const {
                 try {
-                    g_fillMethod = static_cast<FillMethod>(std::clamp(clib_util::string::to_num<int>(value), 0, 2));
-                    hasFillMethod = true;
+                    out = std::clamp(clib_util::string::to_num<T>(value), static_cast<T>(entry.min), static_cast<T>(entry.max));
                 } catch (...) {
                 }
-            } else if (key == "bUseFillPower") {
-                legacyFillPower = ParseBool(value, false);
-            } else if (key == "bEnableDirtyWater") {
-                g_enableDirtyWater = ParseBool(value, false);
-            } else if (key == "fRiskLow") {
-                ReadNumber(value, g_riskLow, 0.0f, 100.0f);
-            } else if (key == "fRiskFoul") {
-                ReadNumber(value, g_riskFoul, 0.0f, 100.0f);
-            } else if (key == "fBottleQuench") {
-                ReadNumber(value, g_bottleQuench, 15.0f, 75.0f);
-            } else if (key == "bReuseBottles") {
-                g_reuseBottles = ParseBool(value, true);
-            } else if (key == "bEnablePerkGate") {
-                g_enablePerkGate = ParseBool(value, false);
-            } else if (key == "sPerkForms") {
-                g_perkForms = value;
-            } else if (key == "fPerkRateReduction") {
-                ReadNumber(value, g_perkRateReduction, 15.0f, 75.0f);
-            } else if (key == "bUseKynesEmbraceGlobal") {
-                g_useKynesEmbraceGlobal = ParseBool(value, false);
-            } else if (key == "bEnableLogging") {
-                g_enableLogging = ParseBool(value, false);
-            } else if (key.rfind("SurvivalWidget", 0) == 0) {
-                static constexpr const char* suffixes[SURVIVAL_WIDGET_COUNT] = {"Cold", "Hunger", "Exhaustion"};
-                for (int i = 0; i < SURVIVAL_WIDGET_COUNT; ++i) {
-                    const std::string base = std::string("SurvivalWidget") + suffixes[i];
-                    if (key == base + "Enabled") {
-                        g_survivalWidgetEnabled[i] = ParseBool(value, false);
-                    } else if (key == base + "X") {
-                        ReadNumber(value, g_survivalWidgetX[i], INT_MIN, INT_MAX);
-                    } else if (key == base + "Y") {
-                        ReadNumber(value, g_survivalWidgetY[i], INT_MIN, INT_MAX);
-                    } else if (key == base + "Scale") {
-                        ReadNumber(value, g_survivalWidgetScale[i], 10, 150);
-                    }
+            }
+
+            void operator()(bool* out) const {
+                const auto upper = clib_util::string::toupper(value);
+                if (upper == "1" || upper == "TRUE" || upper == "YES" || upper == "ON") {
+                    *out = true;
+                } else if (upper == "0" || upper == "FALSE" || upper == "NO" || upper == "OFF") {
+                    *out = false;
                 }
-            } else if (key == "Difficulty") {
+            }
+
+            void operator()(int* out) const { ReadNumber(*out); }
+
+            void operator()(float* out) const { ReadNumber(*out); }
+
+            void operator()(std::string* out) const { *out = value; }
+
+            void operator()(std::uint32_t* out) const {
+                if (out == &g_toggleWidgetKey && (value == "0" || clib_util::string::toupper(value) == "UNBOUND")) {
+                    *out = 0;
+                    return;
+                }
+
+                try {
+                    *out = clib_util::hotkeys::details::GetKeyByName(clib_util::string::tolower(value));
+                    return;
+                } catch (const std::range_error&) {
+                }
+
+                try {
+                    std::size_t end = 0;
+                    const auto scanCode = std::stoul(value, &end, 0);
+                    if (end == value.size()) {
+                        *out = scanCode;
+                    }
+                } catch (...) {
+                }
+            }
+
+            void operator()(Difficulty*) const {
                 const auto upper = clib_util::string::toupper(value);
                 if (upper == "0" || upper == "EASY") {
                     ApplyDifficulty(Difficulty::Easy);
@@ -287,6 +121,133 @@ namespace Settings {
                     ApplyDifficulty(Difficulty::Medium);
                 }
             }
+
+            void operator()(FillMethod* out) const {
+                int method = static_cast<int>(*out);
+                ReadNumber(method);
+                *out = static_cast<FillMethod>(method);
+            }
+        };
+
+        struct Writer {
+            std::string operator()(const bool* value) const { return *value ? "1" : "0"; }
+
+            std::string operator()(const int* value) const { return std::to_string(*value); }
+
+            std::string operator()(const float* value) const { return std::format("{}", *value); }
+
+            std::string operator()(const std::string* value) const { return *value; }
+
+            std::string operator()(const std::uint32_t* value) const {
+                if (value == &g_toggleWidgetKey && *value == 0) {
+                    return "0";
+                }
+                return GetKeyName(*value);
+            }
+
+            std::string operator()(const Difficulty* value) const { return std::to_string(static_cast<int>(*value)); }
+
+            std::string operator()(const FillMethod* value) const { return std::to_string(static_cast<int>(*value)); }
+        };
+
+        bool SplitLine(std::string line, std::string& key, std::string& value) {
+            line.erase(std::min(line.find(';'), line.size()));
+            clib_util::string::trim(line);
+
+            const auto equals = line.find('=');
+            if (equals == std::string::npos || line.front() == '[') {
+                return false;
+            }
+
+            key = line.substr(0, equals);
+            value = line.substr(equals + 1);
+            clib_util::string::trim(key);
+            clib_util::string::trim(value);
+            return true;
+        }
+
+        void SetLine(std::vector<std::string>& lines, const std::string& key, const std::string& value) {
+            std::string lineKey;
+            std::string lineValue;
+            for (auto& line : lines) {
+                if (SplitLine(line, lineKey, lineValue) && lineKey == key) {
+                    line = key + "=" + value;
+                    return;
+                }
+            }
+            lines.push_back(key + "=" + value);
+        }
+    }
+
+    void ApplyDifficulty(Difficulty difficulty) {
+        const auto index = static_cast<int>(difficulty);
+        g_difficulty = difficulty;
+        g_thirstRate = DIFFICULTY_RATES[index];
+        g_drinkAmount = DRINK_AMOUNTS[index];
+    }
+
+    void ParsePerkForms() {
+        g_gatePerk = nullptr;
+
+        auto entry = g_perkForms.substr(0, g_perkForms.find(','));
+        clib_util::string::trim(entry);
+
+        const auto parts = clib_util::string::split(entry, "|");
+        if (parts.size() < 2) {
+            return;
+        }
+
+        try {
+            g_gatePerk = RE::TESDataHandler::GetSingleton()->LookupForm<RE::BGSPerk>(clib_util::string::to_num<RE::FormID>(parts[1], true), parts[0]);
+        } catch (...) {
+        }
+        logger::info("[Settings] Perk gate '{}' {}.", entry, g_gatePerk ? "found" : "not found");
+    }
+
+    bool HasGatePerk() { return g_gatePerk != nullptr; }
+
+    bool PlayerHasGatePerk() { return g_gatePerk && RE::PlayerCharacter::GetSingleton()->HasPerk(g_gatePerk); }
+
+    std::string GetKeyName(std::uint32_t scanCode) {
+        if (scanCode == 0) return "Unbound";
+        try {
+            return clib_util::string::toupper(clib_util::hotkeys::details::GetNameByKey(scanCode));
+        } catch (const std::range_error&) {
+            return std::format("0x{:02X}", scanCode);
+        }
+    }
+
+    void LoadFromINI() {
+        std::ifstream file(INI_PATH);
+        if (!file.is_open()) {
+            logger::info("[Settings] INI not found at '{}'. Creating defaults.", INI_PATH);
+            SaveToINI();
+            return;
+        }
+
+        const auto entries = GetEntries();
+        bool hasFillMethod = false;
+        bool legacyFillPower = false;
+
+        std::string line;
+        std::string key;
+        std::string value;
+        while (std::getline(file, line)) {
+            if (!SplitLine(line, key, value)) {
+                continue;
+            }
+
+            if (key == "iFillMethod") {
+                hasFillMethod = true;
+            } else if (key == "bUseFillPower") {
+                Reader{{}, value}(&legacyFillPower);
+            }
+
+            for (const auto& entry : entries) {
+                if (entry.key == key) {
+                    std::visit(Reader{entry, value}, entry.target);
+                }
+            }
         }
 
         // ini from before the fill method dropdown
@@ -294,7 +255,7 @@ namespace Settings {
             g_fillMethod = FillMethod::Power;
         }
 
-        if (g_enablePerkGate && g_difficulty != Difficulty::Hard && g_difficulty != Difficulty::VeryHard) {
+        if (g_enablePerkGate && g_difficulty < Difficulty::Hard) {
             ApplyDifficulty(Difficulty::Hard);
         }
 
@@ -306,106 +267,33 @@ namespace Settings {
     }
 
     void SaveToINI() {
-        const auto path = GetINIPath();
-        if (path.empty()) return;
-
-        std::vector<std::pair<std::string, std::string>> values = {
-            {"bEnableTears", g_enableTears ? "1" : "0"},
-            {"bEnableTearsWithSM", g_enableTearsWithSM ? "1" : "0"},
-            {"Difficulty", std::to_string(static_cast<int>(g_difficulty))},
-            {"bPauseNeedsInJail", g_pauseNeedsInJail ? "1" : "0"},
-            {"bDisableForVampire", g_disableForVampire ? "1" : "0"},
-            {"bDeathByDehydration", g_deathByDehydration ? "1" : "0"},
-            {"bReuseBottles", g_reuseBottles ? "1" : "0"},
-            {"fBottleQuench", std::format("{}", g_bottleQuench)},
-            {"bEnableDirtyWater", g_enableDirtyWater ? "1" : "0"},
-            {"fRiskLow", std::format("{}", g_riskLow)},
-            {"fRiskFoul", std::format("{}", g_riskFoul)},
-            {"bEnablePerkGate", g_enablePerkGate ? "1" : "0"},
-            {"sPerkForms", g_perkForms},
-            {"fPerkRateReduction", std::format("{}", g_perkRateReduction)},
-            {"bUseKynesEmbraceGlobal", g_useKynesEmbraceGlobal ? "1" : "0"},
-            {"bHudVisible", g_hudVisible ? "1" : "0"},
-            {"HudX", std::to_string(g_hudX)},
-            {"HudY", std::to_string(g_hudY)},
-            {"WidgetScale", std::to_string(g_widgetScale)},
-            {"bWidgetAutoHide", g_widgetAutoHide ? "1" : "0"},
-            {"WidgetHoldSeconds", std::to_string(g_widgetHoldSeconds)},
-            {"FillKey", GetKeyName(g_fillKey)},
-            {"ToggleWidgetKey", g_toggleWidgetKey == 0 ? "0" : GetKeyName(g_toggleWidgetKey)},
-            {"iFillMethod", std::to_string(static_cast<int>(g_fillMethod))},
-            {"bEnableLogging", g_enableLogging ? "1" : "0"},
-        };
-
-        {
-            static constexpr const char* suffixes[SURVIVAL_WIDGET_COUNT] = {"Cold", "Hunger", "Exhaustion"};
-            for (int i = 0; i < SURVIVAL_WIDGET_COUNT; ++i) {
-                const std::string base = std::string("SurvivalWidget") + suffixes[i];
-                values.emplace_back(base + "Enabled", g_survivalWidgetEnabled[i] ? "1" : "0");
-                values.emplace_back(base + "X", std::to_string(g_survivalWidgetX[i]));
-                values.emplace_back(base + "Y", std::to_string(g_survivalWidgetY[i]));
-                values.emplace_back(base + "Scale", std::to_string(g_survivalWidgetScale[i]));
-            }
-        }
-
         std::vector<std::string> lines;
-        bool hadFile = false;
         {
-            std::ifstream in(path);
-            if (in.is_open()) {
-                hadFile = true;
-                std::string line;
-                while (std::getline(in, line)) {
-                    if (!line.empty() && line.back() == '') line.pop_back();
-                    lines.push_back(line);
-                }
+            std::ifstream in(INI_PATH);
+            if (!in.is_open()) {
+                lines.push_back("[Tears of Kyne]");
+            }
+
+            std::string line;
+            while (std::getline(in, line)) {
+                lines.push_back(line);
             }
         }
 
-        std::vector<bool> written(values.size(), false);
-
-        for (auto& line : lines) {
-            const size_t firstNonSpace = line.find_first_not_of(" 	");
-            if (firstNonSpace == std::string::npos) continue;
-            const char c = line[firstNonSpace];
-            if (c == ';' || c == '#' || c == '[') continue;
-
-            const size_t eq = line.find('=');
-            if (eq == std::string::npos) continue;
-
-            std::string key = line.substr(firstNonSpace, eq - firstNonSpace);
-            const size_t keyEnd = key.find_last_not_of(" 	");
-            if (keyEnd != std::string::npos) key = key.substr(0, keyEnd + 1);
-
-            for (size_t i = 0; i < values.size(); ++i) {
-                if (!written[i] && key == values[i].first) {
-                    line = values[i].first + "=" + values[i].second;
-                    written[i] = true;
-                    break;
-                }
-            }
+        for (const auto& entry : GetEntries()) {
+            SetLine(lines, entry.key, std::visit(Writer{}, entry.target));
         }
 
-        std::ofstream out(path, std::ios::trunc);
+        std::ofstream out(INI_PATH, std::ios::trunc);
         if (!out.is_open()) {
-            logger::error("[Settings] Could not write INI to '{}'.", path);
+            logger::error("[Settings] Could not write INI to '{}'.", INI_PATH);
             return;
-        }
-
-        if (!hadFile) {
-            out << "[Tears of Kyne]" << "\n";
         }
 
         for (const auto& line : lines) {
             out << line << "\n";
         }
 
-        for (size_t i = 0; i < values.size(); ++i) {
-            if (!written[i]) {
-                out << values[i].first << "=" << values[i].second << "\n";
-            }
-        }
-
-        logger::info("[Settings] Wrote INI to '{}'.", path);
+        logger::info("[Settings] Wrote INI to '{}'.", INI_PATH);
     }
 }

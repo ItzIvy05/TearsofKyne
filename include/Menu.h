@@ -1,37 +1,58 @@
 #pragma once
 
-class TearsWidget {
+// the game side publishes, only the widget's own AdvanceMovie touches the movie
+class Widget {
 public:
-    static void Init();
-    static void Refresh();
-    static void TickAutoHide();
-    static void SetPosition(int x, int y);
-    static void SetScale(int scalePercent);
+    Widget(const char* menuName, const char* fileName, int finalStage, int& x, int& y, int& scale) : menuName(menuName), fileName(fileName), _finalStage(finalStage), _x(x), _y(y), _scale(scale) {}
 
-    static void BeginGameSessionTransition(bool requireRaceMenuExit);
-    static void NotifyMenuEvent(const char* menuName, bool opening);
-    static void EndGameSession(bool cancelPendingWaterskin = true);
-    static void RefreshSuppression();
+    void Show();
+    void Hide();
+    void CancelShow();
+    void Publish(int stage, bool baseShow, bool snap);
+    void Reset();
+    void SetPosition(int x, int y);
+    void SetScale(int scalePercent);
 
-    static void ShowNotification(const char* message);
+    [[nodiscard]] RE::IMenu* CreateMenu();
+    void OnMovieLoaded();
+    void Advance(RE::GFxMovieView* movie, float interval);
 
-    static bool CaptureBindingKey(std::uint32_t scanCode);
-    static void BeginBinding(const char* type);
-    static void CancelBinding();
-    [[nodiscard]] static bool IsAwaitingBinding();
-    [[nodiscard]] static const std::string& GetPendingBinding();
-
-    [[nodiscard]] static bool IsInGameSession();
-    [[nodiscard]] static bool IsSuppressed();
+    const char* const menuName;
+    const char* const fileName;
 
 private:
-    [[nodiscard]] static bool IsReady();
-    [[nodiscard]] static RE::GPtr<RE::GFxMovieView> GetWidgetMovie();
-    static void SetVar(const char* member, double value);
-    static void SetVarBool(const char* member, bool value);
-    static void InvokeArg(const char* method, double arg);
+    const int _finalStage;
+    int& _x;
+    int& _y;
+    int& _scale;
 
-    static void ApplyWidgetAlpha(int alpha);
-    static void StartFade(int targetAlpha);
-    static void ApplyAutoHideVisibility(bool baseShow, int stage);
+    std::atomic<bool> _showQueued{false};
+    std::atomic<int> _stage{-1};
+    std::atomic<bool> _baseShow{false};
+    std::atomic<bool> _snap{false};
+    std::atomic<bool> _peekQueued{false};
+    std::atomic<bool> _reset{false};
+    std::atomic<bool> _layoutDirty{true};
+
+    int _lastStage = -1;
+    bool _visible = false;
+    bool _peekActive = false;
+    float _alpha = 0.0f;
+    std::chrono::steady_clock::time_point _peekStart{};
+    std::chrono::steady_clock::time_point _lastAdvance{};
 };
+
+namespace TearsWidget {
+    void Init();
+    void Refresh();
+    bool RefreshOnceLoaded();
+    void ResetSession();
+    void NotifyMenuEvent(const char* menuName, bool opening);
+
+    void SetPosition(int x, int y);
+    void SetScale(int scalePercent);
+
+    [[nodiscard]] bool IsPlayerLoaded();
+    [[nodiscard]] bool IsInGameSession();
+    [[nodiscard]] bool IsSuppressed();
+}

@@ -1,7 +1,5 @@
 #include "Utils.h"
 
-#include <optional>
-
 #include "Localization.h"
 #include "Manager.h"
 #include "Menu.h"
@@ -9,48 +7,51 @@
 
 namespace WaterskinUtils {
     namespace {
-        constexpr std::array<RE::FormID, 4> TRACKED_BOTTLE_FORM_IDS = {0x00000800, 0x00000802, 0x00000803, 0x00000804};
-        constexpr std::array<const char*, 4> TRACKED_BOTTLE_EDITOR_IDS = {"IvyWaterBottle01", "IvyWaterBottle02", "IvyWaterBottle03", "IvyWaterBottle"};
         constexpr const char* REFILL_ACTIVATOR_KEYWORD_EDITOR_ID = "IvyRefillActivator";
         constexpr const char* HYDRATING_DRINK_KEYWORD_EDITOR_ID = "IvyHydratingDrinkKeyword";
+        constexpr const char* DIRTY_WATER_ENABLED_GLOBAL_EDITOR_ID = "IvyDirtyWaterEnabled";
         constexpr float HYDRATING_DRINK_AMOUNT = 15.0f;
-
-        std::array<RE::TESBoundObject*, 4> g_trackedBottleForms{};
-        bool g_pendingStartingBottleGrant = false;
-        bool g_loggedLookupFailure = false;
-
-        std::atomic<bool> g_fillAnimationActive{false};
+        constexpr auto FILL_TIMEOUT = 5s;  // the pickup animation takes 2.8 s
 
         constexpr RE::FormID IDLE_PICKUP_GROUND_FORM_ID = 0x00075C3E;  // IdlePickUp_Ground
-        constexpr RE::FormID IDLE_STOP_LOOSE_FORM_ID = 0x0010D9EE;     // IdleStop_Loose
         constexpr RE::FormID FILL_POWER_FORM_ID = 0x027;               // IvyFillWaterPower
         constexpr RE::FormID FOUL_LOCATIONS_FORM_ID = 0x032;           // IvyFoulWaterLocations
         constexpr RE::FormID IMMUNE_RACES_FORM_ID = 0x02F;             // IvyDirtyWaterImmuneRaces
         constexpr RE::FormID DIRTY_DISEASE_FORM_ID = 0x811;            // Ivy_DiseaseBogFever
 
-        constexpr const char* DIRTY_WATER_ENABLED_GLOBAL_EDITOR_ID = "IvyDirtyWaterEnabled";
-        constexpr std::array<RE::FormID, 3> DIRTY_BOTTLE_FORM_IDS = {0x02A, 0x02C, 0x02E};  // IvyWaterskinDirty01-03
-        constexpr std::array<RE::FormID, 3> FOUL_BOTTLE_FORM_IDS = {0x029, 0x02B, 0x02D};   // IvyWaterskinFoul01-03
-        std::array<RE::TESBoundObject*, 3> g_dirtyBottleForms{};
-        std::array<RE::TESBoundObject*, 3> g_foulBottleForms{};
+        enum Water { kClean, kDirty, kFoul, kWaterTotal };
 
-        constexpr std::array<const char*, 3> ALCOHOL_KEYWORD_EDITOR_IDS = {
-            "IvyMeadBottleKeyword", "IvyWineBottleKeyword", "IvySujammaBottleKeyword"
+        // one row per water, full to almost empty
+        constexpr RE::FormID SKIN_FORM_IDS[kWaterTotal][3] = {
+            {0x800, 0x802, 0x803},  // IvyWaterBottle01-03
+            {0x02A, 0x02C, 0x02E},  // IvyWaterskinDirty01-03
+            {0x029, 0x02B, 0x02D},  // IvyWaterskinFoul01-03
         };
+        constexpr RE::FormID EMPTY_SKIN_FORM_ID = 0x804;  // IvyWaterBottle
 
-        constexpr std::array<RE::FormID, 3> EMPTY_BOTTLE_FORM_IDS = {0x923, 0x925, 0x924};   // IvyEmpty Mead / Wine / Sujamma Bottle
-        constexpr std::array<RE::FormID, 3> BOTTLED_WATER_FORM_IDS = {0x920, 0x921, 0x922};  // IvyBottledWater Mead / Wine / Sujamma
-        constexpr std::array<RE::FormID, 3> BOTTLED_DIRTY_FORM_IDS = {0xA2B, 0xA2C, 0xA2D};  // IvyBottledWater Mead / Wine / Sujamma Dirty
-        constexpr std::array<RE::FormID, 3> BOTTLED_FOUL_FORM_IDS = {0xA2E, 0xA2F, 0xA30};   // IvyBottledWater Mead / Wine / Sujamma Foul
+        // one row per water, Mead / Wine / Sujamma / Brandy
+        constexpr int BOTTLE_TYPES = 4;
+        constexpr RE::FormID BOTTLE_FORM_IDS[kWaterTotal][BOTTLE_TYPES] = {
+            {0x920, 0x921, 0x922, 0xB3D},  // IvyBottledWater
+            {0xA2B, 0xA2C, 0xA2D, 0xB3E},  // IvyBottledWater Dirty
+            {0xA2E, 0xA2F, 0xA30, 0xB3F},  // IvyBottledWater Foul
+        };
+        constexpr RE::FormID EMPTY_BOTTLE_FORM_IDS[BOTTLE_TYPES] = {0x923, 0x925, 0x924, 0xB3C};  // IvyEmpty Mead / Wine / Sujamma / Brandy Bottle
+        constexpr const char* ALCOHOL_KEYWORD_EDITOR_IDS[BOTTLE_TYPES] = {"IvyMeadBottleKeyword", "IvyWineBottleKeyword", "IvySujammaBottleKeyword", "IvyBrandyBottleKeyword"};
 
-        std::array<RE::TESBoundObject*, 3> g_emptyReusableBottles{};
-        std::array<RE::TESBoundObject*, 3> g_bottledWaterForms{};
-        std::array<RE::TESBoundObject*, 3> g_bottledWaterDirtyForms{};
-        std::array<RE::TESBoundObject*, 3> g_bottledWaterFoulForms{};
+        RE::TESBoundObject* g_skins[kWaterTotal][3]{};
+        RE::TESBoundObject* g_emptySkin = nullptr;
+        RE::TESBoundObject* g_bottles[kWaterTotal][BOTTLE_TYPES]{};
+        RE::TESBoundObject* g_emptyBottles[BOTTLE_TYPES]{};
 
-        bool EnsureWaterskinFormsReady(bool logFailure = true);
-        void FillReusableBottles(RE::PlayerCharacter* player, bool dirty, bool foul);
-        RE::TESBoundObject* FindRefillableSkinForm(RE::PlayerCharacter* player);
+        // the pickup animation is playing, its events finish the fill
+        std::atomic<bool> g_fillActive{false};
+        bool g_fillDone = false;
+        bool g_fillWasFirstPerson = false;
+        std::chrono::steady_clock::time_point g_fillStart{};
+
+        // a fill from the inventory waits until the game is unpaused
+        bool g_fillQueued = false;
 
         bool IsAlreadyQuenched() { return WaterNeedManager::GetSingleton()->GetStage() == 0; }
 
@@ -59,149 +60,132 @@ namespace WaterskinUtils {
             return RE::TESDataHandler::GetSingleton()->LookupForm<T>(formID, Settings::PLUGIN_NAME);
         }
 
-        void ShowStateNotification() {
-            TearsWidget::ShowNotification(WaterNeedManager::GetSingleton()->GetStageText().c_str());
-            TearsWidget::Refresh();
+        void ShowStage() { Localization::Show(WaterNeedManager::GetSingleton()->GetStageKey()); }
+
+        bool HasItem(RE::PlayerCharacter* player, RE::TESBoundObject* form) { return form && player->GetItemCount(form) > 0; }
+
+        void Give(RE::PlayerCharacter* player, RE::TESBoundObject* form, std::int32_t count) {
+            if (form && count > 0) {
+                player->AddObjectToContainer(form, nullptr, count, nullptr);
+            }
         }
 
-        bool HasAnyTrackedBottle(RE::PlayerCharacter* player) {
-            if (!player) {
-                return false;
+        std::int32_t TakeAll(RE::PlayerCharacter* player, RE::TESBoundObject* form) {
+            if (!HasItem(player, form)) {
+                return 0;
             }
 
-            for (auto* form : g_trackedBottleForms) {
-                if (form && player->GetItemCount(form) > 0) {
-                    return true;
-                }
-            }
-
-            for (std::size_t i = 0; i < g_dirtyBottleForms.size(); ++i) {
-                if ((g_dirtyBottleForms[i] && player->GetItemCount(g_dirtyBottleForms[i]) > 0) || (g_foulBottleForms[i] && player->GetItemCount(g_foulBottleForms[i]) > 0)) {
-                    return true;
-                }
-            }
-
-            return false;
+            const auto count = player->GetItemCount(form);
+            player->RemoveItem(form, count, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            return count;
         }
 
-        RE::TESBoundObject* FindRefillableSkinByID(RE::FormID formID) {
-            for (auto* form : {g_trackedBottleForms[1], g_trackedBottleForms[2], g_trackedBottleForms[3], g_dirtyBottleForms[1], g_dirtyBottleForms[2], g_foulBottleForms[1], g_foulBottleForms[2]}) {
-                if (form && form->GetFormID() == formID) {
-                    return form;
-                }
-            }
-            return nullptr;
-        }
-
-        RE::TESBoundObject* FindWaterItem(RE::FormID formID) {
-            for (auto* form : g_trackedBottleForms) {
-                if (form && form->GetFormID() == formID) {
-                    return form;
-                }
-            }
-
-            for (std::size_t i = 0; i < g_dirtyBottleForms.size(); ++i) {
-                for (auto* form : {g_dirtyBottleForms[i], g_foulBottleForms[i], g_emptyReusableBottles[i], g_bottledWaterForms[i], g_bottledWaterDirtyForms[i], g_bottledWaterFoulForms[i]}) {
-                    if (form && form->GetFormID() == formID) {
-                        return form;
+        bool HasAnySkin(RE::PlayerCharacter* player) {
+            for (const auto& skins : g_skins) {
+                for (auto* skin : skins) {
+                    if (HasItem(player, skin)) {
+                        return true;
                     }
                 }
             }
-
-            return nullptr;
+            return HasItem(player, g_emptySkin);
         }
 
-        std::optional<std::size_t> FindTrackedBottleIndexByFormID(RE::FormID formID) {
-            for (std::size_t i = 0; i < g_trackedBottleForms.size(); ++i) {
-                auto* form = g_trackedBottleForms[i];
-                if (form && form->GetFormID() == formID) {
-                    return i;
+        bool HasEmptyBottle(RE::PlayerCharacter* player) {
+            for (auto* bottle : g_emptyBottles) {
+                if (Settings::g_reuseBottles && HasItem(player, bottle)) {
+                    return true;
                 }
             }
+            return false;
+        }
 
-            return std::nullopt;
+        bool IsEmptyBottle(const RE::TESBoundObject* item) { return std::ranges::find(g_emptyBottles, item) != std::end(g_emptyBottles); }
+
+        // a fill never makes the water in a skin worse
+        bool IsRefillableSkin(const RE::TESBoundObject* item, Water water) {
+            for (int held = water; held < kWaterTotal; ++held) {
+                if (item == g_skins[held][1] || item == g_skins[held][2]) {
+                    return true;
+                }
+            }
+            return item == g_emptySkin;
+        }
+
+        bool IsWaterItem(const RE::TESBoundObject* item) {
+            for (int water = kClean; water < kWaterTotal; ++water) {
+                if (std::ranges::contains(g_skins[water], item) || std::ranges::contains(g_bottles[water], item)) {
+                    return true;
+                }
+            }
+            return item == g_emptySkin || IsEmptyBottle(item);
+        }
+
+        bool HasRefillableSkin(RE::PlayerCharacter* player, Water water) {
+            for (int held = water; held < kWaterTotal; ++held) {
+                if (HasItem(player, g_skins[held][1]) || HasItem(player, g_skins[held][2])) {
+                    return true;
+                }
+            }
+            return HasItem(player, g_emptySkin);
+        }
+
+        // saved in this order, the first four are in every save
+        std::array<RE::TESBoundObject*, std::tuple_size_v<StoredCounts>> GetStoredItems() {
+            return {
+                g_skins[kClean][0], g_skins[kClean][1], g_skins[kClean][2], g_emptySkin,
+                g_skins[kDirty][0], g_skins[kDirty][1], g_skins[kDirty][2],
+                g_skins[kFoul][0], g_skins[kFoul][1], g_skins[kFoul][2],
+                g_bottles[kClean][0], g_bottles[kClean][1], g_bottles[kClean][2],
+                g_bottles[kDirty][0], g_bottles[kDirty][1], g_bottles[kDirty][2],
+                g_bottles[kFoul][0], g_bottles[kFoul][1], g_bottles[kFoul][2],
+                g_emptyBottles[0], g_emptyBottles[1], g_emptyBottles[2],
+                g_bottles[kClean][3], g_bottles[kDirty][3], g_bottles[kFoul][3], g_emptyBottles[3],
+            };
         }
 
         bool IsRefillActivatorBase(RE::TESBoundObject* base) {
             return base && base->As<RE::TESObjectACTI>() && base->HasKeywordByEditorID(REFILL_ACTIVATOR_KEYWORD_EDITOR_ID);
         }
 
-        bool IsHydratingDrink(RE::FormID baseObjectFormID) {
-            auto* drink = RE::TESForm::LookupByID<RE::AlchemyItem>(baseObjectFormID);
-            return drink && drink->HasKeywordByEditorID(HYDRATING_DRINK_KEYWORD_EDITOR_ID);
-        }
-
-        void TryDrinkFromHydratingDrink(RE::FormID baseObjectFormID) {
-            if (!IsHydratingDrink(baseObjectFormID)) {
+        void FillEmptyBottles(RE::PlayerCharacter* player, Water water) {
+            if (!Settings::g_reuseBottles) {
                 return;
             }
 
-            if (IsAlreadyQuenched()) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_AlreadyQuenched").c_str());
-                TearsWidget::Refresh();
-                return;
+            for (int i = 0; i < BOTTLE_TYPES; ++i) {
+                Give(player, g_bottles[water][i], TakeAll(player, g_emptyBottles[i]));
             }
-
-            WaterNeedManager::GetSingleton()->Drink(HYDRATING_DRINK_AMOUNT);
-
-            ShowStateNotification();
         }
 
-        bool TryFillImpl() {
-            if (!WaterNeedManager::GetSingleton()->IsSystemEnabled()) {
-                return false;
+        // wells give clean water, so dirty and foul water gets swapped too, same as the innkeeper
+        void RefillEverything(RE::PlayerCharacter* player) {
+            auto skins = TakeAll(player, g_emptySkin);
+            for (int i = 0; i < 3; ++i) {
+                skins += TakeAll(player, g_skins[kDirty][i]) + TakeAll(player, g_skins[kFoul][i]);
+                if (i > 0) {
+                    skins += TakeAll(player, g_skins[kClean][i]);
+                }
             }
-
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player || !EnsureWaterskinFormsReady()) {
-                return false;
+            for (int i = 0; i < BOTTLE_TYPES; ++i) {
+                Give(player, g_bottles[kClean][i], TakeAll(player, g_bottles[kDirty][i]) + TakeAll(player, g_bottles[kFoul][i]));
             }
-
-            // wells give clean water, so a full dirty or foul skin gets swapped too
-            auto* skin = FindRefillableSkinForm(player);
-            if (!skin && g_dirtyBottleForms[0] && player->GetItemCount(g_dirtyBottleForms[0]) > 0) {
-                skin = g_dirtyBottleForms[0];
-            }
-            if (!skin && g_foulBottleForms[0] && player->GetItemCount(g_foulBottleForms[0]) > 0) {
-                skin = g_foulBottleForms[0];
-            }
-            if (skin && g_trackedBottleForms[0]) {
-                player->RemoveItem(skin, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-                player->AddObjectToContainer(g_trackedBottleForms[0], nullptr, 1, nullptr);
-            }
-
-            FillReusableBottles(player, false, false);
-
-            if (!IsAlreadyQuenched()) {
-                WaterNeedManager::GetSingleton()->ForceSet(0.0f);
-            }
-
-            ShowStateNotification();
-            return true;
+            Give(player, g_skins[kClean][0], skins);
+            FillEmptyBottles(player, kClean);
         }
 
-        void PlayIdleOnPlayer(RE::TESIdleForm* idle) {
+        bool PlayIdleOnPlayer(RE::TESIdleForm* idle) {
             if (!idle) {
-                return;
+                return false;
             }
             auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player) {
-                return;
-            }
             auto* process = player->GetActorRuntimeData().currentProcess;
-            if (process) {
-                process->PlayIdle(player, idle, player);
-            }
+            return process && process->PlayIdle(player, idle, player);
         }
 
         bool IsInFoulRegion() {
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player) {
-                return false;
-            }
-
             static auto* foulLocations = GetForm<RE::BGSListForm>(FOUL_LOCATIONS_FORM_ID);
-            auto* location = player->GetCurrentLocation();
+            auto* location = RE::PlayerCharacter::GetSingleton()->GetCurrentLocation();
             if (!foulLocations || !location) {
                 return false;
             }
@@ -218,117 +202,74 @@ namespace WaterskinUtils {
             return found;
         }
 
-        RE::TESBoundObject* FindRefillableSkinForm(RE::PlayerCharacter* player) {
-            if (!player) {
-                return nullptr;
+        Water GetRiverWater() {
+            if (!Settings::g_enableDirtyWater || !WaterNeedManager::GetSingleton()->IsSystemEnabled()) {
+                return kClean;
             }
-
-            if (g_trackedBottleForms[3] && player->GetItemCount(g_trackedBottleForms[3]) > 0) {
-                return g_trackedBottleForms[3];
-            }
-
-            RE::TESBoundObject* partials[] = {g_trackedBottleForms[2], g_dirtyBottleForms[2], g_foulBottleForms[2], g_trackedBottleForms[1], g_dirtyBottleForms[1], g_foulBottleForms[1]};
-            for (auto* form : partials) {
-                if (form && player->GetItemCount(form) > 0) {
-                    return form;
-                }
-            }
-
-            return nullptr;
+            return IsInFoulRegion() ? kFoul : kDirty;
         }
 
-        bool HasEmptyReusableBottles(RE::PlayerCharacter* player) {
-            if (!player || !Settings::g_reuseBottles) {
-                return false;
-            }
-            for (auto* form : g_emptyReusableBottles) {
-                if (form && player->GetItemCount(form) > 0) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void FillReusableBottles(RE::PlayerCharacter* player, bool dirty, bool foul) {
-            if (!player || !Settings::g_reuseBottles) {
-                return;
-            }
-
-            for (std::size_t i = 0; i < g_emptyReusableBottles.size(); ++i) {
-                auto* empty = g_emptyReusableBottles[i];
-                if (!empty) {
-                    continue;
-                }
-
-                RE::TESBoundObject* target = g_bottledWaterForms[i];
-                if (dirty) {
-                    auto* tierTarget = foul ? g_bottledWaterFoulForms[i] : g_bottledWaterDirtyForms[i];
-                    if (tierTarget) {
-                        target = tierTarget;
-                    }
-                }
-                if (!target) {
-                    continue;
-                }
-
-                const auto count = player->GetItemCount(empty);
-                if (count <= 0) {
-                    continue;
-                }
-
-                player->RemoveItem(empty, count, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-                player->AddObjectToContainer(target, nullptr, count, nullptr);
-            }
-        }
-
-        void CommitWaterskinFill(RE::TESBoundObject* preferred) {
+        void CommitFill() {
             auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player) {
+            const auto water = GetRiverWater();
+            auto skins = TakeAll(player, g_emptySkin);
+            for (int held = water; held < kWaterTotal; ++held) {
+                skins += TakeAll(player, g_skins[held][1]) + TakeAll(player, g_skins[held][2]);
+            }
+            Give(player, g_skins[water][0], skins);
+            FillEmptyBottles(player, water);
+            ShowStage();
+        }
+
+        void FillNow() {
+            if (g_fillActive && !g_fillDone) {
+                g_fillDone = true;
+                CommitFill();
+            }
+        }
+
+        void FinishFill() {
+            if (!g_fillActive) {
                 return;
             }
 
-            const bool dirty = Settings::g_enableDirtyWater && WaterNeedManager::GetSingleton()->IsSystemEnabled();
-            const bool foul = dirty && IsInFoulRegion();
-
-            auto* refillable = preferred && player->GetItemCount(preferred) > 0 ? preferred : FindRefillableSkinForm(player);
-            if (refillable) {
-                RE::TESBoundObject* targetFull = g_trackedBottleForms[0];
-                if (dirty) {
-                    auto* dirtyTarget = foul ? g_foulBottleForms[0] : g_dirtyBottleForms[0];
-                    if (dirtyTarget) {
-                        targetFull = dirtyTarget;
-                    }
-                }
-
-                if (targetFull) {
-                    player->RemoveItem(refillable, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-                    player->AddObjectToContainer(targetFull, nullptr, 1, nullptr);
-                }
+            FillNow();
+            g_fillActive = false;
+            if (g_fillWasFirstPerson) {
+                RE::PlayerCamera::GetSingleton()->ForceFirstPerson();
             }
+        }
 
-            FillReusableBottles(player, dirty, foul);
-
-            ShowStateNotification();
+        void StartQueuedFill() {
+            if (g_fillQueued && !RE::UI::GetSingleton()->GameIsPaused()) {
+                g_fillQueued = false;
+                TryFill();
+            }
         }
 
         bool CanFill(RE::PlayerCharacter* player) {
-            if (!IsNearWater()) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_NeedWater").c_str());
+            // the pickup idle breaks swimming, the player walks on the water after it
+            if (player->AsActorState()->IsSwimming() || !player->IsInWater()) {
+                Localization::Show("$TOK_NeedWater");
                 return false;
             }
 
             if (player->AsActorState()->IsWeaponDrawn()) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_SheatheFirst").c_str());
+                Localization::Show("$TOK_SheatheFirst");
                 return false;
             }
 
             if (player->IsInCombat()) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_CannotFillCombat").c_str());
+                Localization::Show("$TOK_CannotFillCombat");
                 return false;
             }
 
-            if (!FindRefillableSkinForm(player) && !HasEmptyReusableBottles(player)) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_WaterskinFilled").c_str());
+            if (!HasRefillableSkin(player, GetRiverWater()) && !HasEmptyBottle(player)) {
+                if (HasRefillableSkin(player, kClean)) {
+                    Localization::Show("$TOK_KeepCleanWater");
+                } else {
+                    Localization::Show("$TOK_WaterskinFilled");
+                }
                 return false;
             }
 
@@ -336,7 +277,7 @@ namespace WaterskinUtils {
         }
 
         // close the menu first so the animation plays in the world
-        void FillFromItem(RE::PlayerCharacter* player, RE::TESBoundObject* skin) {
+        void FillFromItem(RE::PlayerCharacter* player) {
             if (!CanFill(player)) {
                 return;
             }
@@ -346,182 +287,32 @@ namespace WaterskinUtils {
                 queue->AddMessage(menu, RE::UI_MESSAGE_TYPE::kHide, nullptr);
             }
 
-            std::thread([skin] {
-                std::this_thread::sleep_for(500ms);
-                SKSE::GetTaskInterface()->AddTask([skin] { TryFill(skin); });
-            }).detach();
+            g_fillQueued = true;
+            SKSE::GetTaskInterface()->AddTask(StartQueuedFill);
         }
 
-        RE::PlayerCharacter* GetReadyPlayer() {
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player || !player->Is3DLoaded() || !player->GetParentCell()) {
-                return nullptr;
-            }
-            return player;
-        }
-
-
-        bool ResolveWaterskinForms(bool logSuccess, bool logFailure) {
-            bool allTrackedResolved = true;
-            for (std::size_t i = 0; i < TRACKED_BOTTLE_FORM_IDS.size(); ++i) {
-                g_trackedBottleForms[i] = GetForm<RE::AlchemyItem>(TRACKED_BOTTLE_FORM_IDS[i]);
-                if (!g_trackedBottleForms[i]) {
-                    allTrackedResolved = false;
-                }
-            }
-
-            for (std::size_t i = 0; i < DIRTY_BOTTLE_FORM_IDS.size(); ++i) {
-                g_dirtyBottleForms[i] = GetForm<RE::AlchemyItem>(DIRTY_BOTTLE_FORM_IDS[i]);
-                g_foulBottleForms[i] = GetForm<RE::AlchemyItem>(FOUL_BOTTLE_FORM_IDS[i]);
-            }
-
-            for (std::size_t i = 0; i < EMPTY_BOTTLE_FORM_IDS.size(); ++i) {
-                g_emptyReusableBottles[i] = GetForm<RE::AlchemyItem>(EMPTY_BOTTLE_FORM_IDS[i]);
-                g_bottledWaterForms[i] = GetForm<RE::AlchemyItem>(BOTTLED_WATER_FORM_IDS[i]);
-                g_bottledWaterDirtyForms[i] = GetForm<RE::AlchemyItem>(BOTTLED_DIRTY_FORM_IDS[i]);
-                g_bottledWaterFoulForms[i] = GetForm<RE::AlchemyItem>(BOTTLED_FOUL_FORM_IDS[i]);
-            }
-
-            if (allTrackedResolved) {
-                if (logSuccess) {
-                    for (std::size_t i = 0; i < TRACKED_BOTTLE_FORM_IDS.size(); ++i) {
-                        logger::info("[WaterskinUtils] Tracked bottle '{}' (EditorID '{}').", g_trackedBottleForms[i]->GetName(), TRACKED_BOTTLE_EDITOR_IDS[i]);
-                    }
-                }
-                g_loggedLookupFailure = false;
-                return true;
-            }
-
-            if (logFailure && !g_loggedLookupFailure) {
-                for (std::size_t i = 0; i < TRACKED_BOTTLE_FORM_IDS.size(); ++i) {
-                    if (!g_trackedBottleForms[i]) {
-                        logger::warn("[WaterskinUtils] Tracked bottle 0x{:X} / EditorID '{}' not resolved yet.", TRACKED_BOTTLE_FORM_IDS[i], TRACKED_BOTTLE_EDITOR_IDS[i]);
-                    }
-                }
-                g_loggedLookupFailure = true;
-            }
-
-            return false;
-        }
-
-        bool EnsureWaterskinFormsReady(bool logFailure) {
-            for (auto* form : g_trackedBottleForms) {
-                if (!form) {
-                    return ResolveWaterskinForms(false, logFailure);
-                }
-            }
-            return true;
-        }
-
-        bool AddTrackedBottle(RE::PlayerCharacter* player, RE::TESBoundObject* bottle, std::int32_t count) {
-            if (!player || !bottle || count <= 0) {
-                return false;
-            }
-
-            player->AddObjectToContainer(bottle, nullptr, count, nullptr);
-            return true;
-        }
-
-        void RefreshInventoryMenuNow() {
+        void RefreshInventoryMenu() {
             auto* ui = RE::UI::GetSingleton();
-            if (!ui || !ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME)) {
-                return;
-            }
-
             auto inventoryMenu = ui->GetMenu<RE::InventoryMenu>();
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (inventoryMenu && player) {
-                auto& runtimeData = inventoryMenu->GetRuntimeData();
-                if (runtimeData.itemList) {
-                    runtimeData.itemList->Update(player);
-                }
-            }
-
-            if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
-                queue->AddMessage(RE::BSFixedString(RE::InventoryMenu::MENU_NAME.data()), RE::UI_MESSAGE_TYPE::kInventoryUpdate, nullptr);
-            }
-        }
-
-        void QueueInventoryMenuRefresh() {
-            SKSE::GetTaskInterface()->AddTask([]() { RefreshInventoryMenuNow(); });
-        }
-
-        void RestoreStoredOrGiveDefaultBottle() {
-            auto* manager = WaterNeedManager::GetSingleton();
-            if (!manager->IsSystemEnabled()) {
+            if (!inventoryMenu || !ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME)) {
                 return;
             }
 
-            if (!EnsureWaterskinFormsReady()) {
-                g_pendingStartingBottleGrant = true;
-                return;
+            if (auto* itemList = inventoryMenu->GetRuntimeData().itemList) {
+                itemList->Update(RE::PlayerCharacter::GetSingleton());
             }
-
-            auto* player = GetReadyPlayer();
-            if (!player) {
-                g_pendingStartingBottleGrant = true;
-                return;
-            }
-
-            const auto storedBottleCounts = manager->GetStoredBottleCounts();
-            std::int32_t totalRequestedRestore = 0;
-            std::int32_t totalVerifiedRestore = 0;
-            for (std::size_t i = 0; i < g_trackedBottleForms.size(); ++i) {
-                const auto count = storedBottleCounts[i];
-                if (count > 0 && g_trackedBottleForms[i]) {
-                    totalRequestedRestore += count;
-                    if (AddTrackedBottle(player, g_trackedBottleForms[i], count)) {
-                        totalVerifiedRestore += count;
-                    }
-                }
-            }
-
-            if (totalRequestedRestore > 0 && totalVerifiedRestore < totalRequestedRestore) {
-                logger::warn("[WaterskinUtils] Some stored bottles could not be restored yet.");
-            }
-
-            if (totalRequestedRestore > 0) {
-                g_pendingStartingBottleGrant = false;
-                manager->ClearStoredBottleCounts();
-            }
-
-            if (!HasAnyTrackedBottle(player)) {
-                if (!AddTrackedBottle(player, g_trackedBottleForms[0], 1)) {
-                    g_pendingStartingBottleGrant = true;
-                    logger::warn("[WaterskinUtils] Deferred starting bottle grant because inventory was not ready yet.");
-                    return;
-                }
-
-                TearsWidget::ShowNotification(Localization::Get("$TOK_ReceivedWaterskin").c_str());
-            }
-
-            g_pendingStartingBottleGrant = false;
-            manager->ClearStoredBottleCounts();
-            if (auto* calendar = RE::Calendar::GetSingleton()) {
-                manager->SetLastGameTime(calendar->GetCurrentGameTime());
-            }
-            TearsWidget::Refresh();
+            RE::UIMessageQueue::GetSingleton()->AddMessage(RE::InventoryMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kInventoryUpdate, nullptr);
         }
 
-        bool IsImmuneToDirtyWater(RE::PlayerCharacter* player) {
+        void RollDirtyDisease(RE::PlayerCharacter* player, float risk) {
             static auto* immuneRaces = GetForm<RE::BGSListForm>(IMMUNE_RACES_FORM_ID);
-            auto* race = player ? player->GetRace() : nullptr;
-            return immuneRaces && race && immuneRaces->HasForm(race);
-        }
-
-        void RollDirtyDisease(RE::PlayerCharacter* player, bool foul) {
-            if (!player || IsImmuneToDirtyWater(player)) {
-                return;
-            }
-
-            const float risk = foul ? Settings::g_riskFoul : Settings::g_riskLow;
-            if (risk <= 0.0f) {
+            auto* race = player->GetRace();
+            if (immuneRaces && race && immuneRaces->HasForm(race)) {
                 return;
             }
 
             static clib_util::RNG rng;
-            const int roll = rng.generate<int>(1, 100);
-            if (roll > static_cast<int>(risk)) {
+            if (rng.generate<int>(1, 100) > static_cast<int>(risk)) {
                 return;
             }
 
@@ -532,249 +323,269 @@ namespace WaterskinUtils {
             }
         }
 
-        bool HandleDirtyDrink(RE::PlayerCharacter* player, RE::FormID baseObjectFormID) {
-            int charge = -1;
-            bool foul = false;
-            for (int i = 0; i < 3; ++i) {
-                if (g_dirtyBottleForms[i] && g_dirtyBottleForms[i]->GetFormID() == baseObjectFormID) {
-                    charge = i;
-                    foul = false;
-                    break;
-                }
-                if (g_foulBottleForms[i] && g_foulBottleForms[i]->GetFormID() == baseObjectFormID) {
-                    charge = i;
-                    foul = true;
-                    break;
-                }
+        void DrinkWater(RE::PlayerCharacter* player, RE::TESBoundObject* leftover, float amount, int water) {
+            Give(player, leftover, 1);
+            WaterNeedManager::GetSingleton()->Drink(amount);
+            if (water == kDirty) {
+                RollDirtyDisease(player, Settings::g_riskLow);
+            } else if (water == kFoul) {
+                RollDirtyDisease(player, Settings::g_riskFoul);
             }
-
-            if (charge < 0) {
-                return false;
-            }
-
-            auto& tierForms = foul ? g_foulBottleForms : g_dirtyBottleForms;
-
-            if (IsAlreadyQuenched()) {
-                AddTrackedBottle(player, tierForms[charge], 1);
-                QueueInventoryMenuRefresh();
-                TearsWidget::ShowNotification(Localization::Get("$TOK_AlreadyQuenched").c_str());
-                TearsWidget::Refresh();
-                return true;
-            }
-
-            RE::TESBoundObject* nextForm = (charge < 2) ? tierForms[charge + 1] : g_trackedBottleForms[3];
-            if (!AddTrackedBottle(player, nextForm, 1)) {
-                TearsWidget::ShowNotification(Localization::Get("$TOK_CouldNotDrink").c_str());
-                return true;
-            }
-
-            WaterNeedManager::GetSingleton()->Drink(Settings::g_drinkAmount);
-            RollDirtyDisease(player, foul);
-            QueueInventoryMenuRefresh();
-
-            ShowStateNotification();
-            return true;
+            SKSE::GetTaskInterface()->AddTask(RefreshInventoryMenu);
+            ShowStage();
         }
 
-        bool HandleBottledWaterDrink(RE::PlayerCharacter* player, RE::FormID baseObjectFormID) {
-            int type = -1;
-            int tier = -1;
-            for (int i = 0; i < 3; ++i) {
-                if (g_bottledWaterForms[i] && g_bottledWaterForms[i]->GetFormID() == baseObjectFormID) {
-                    type = i;
-                    tier = 0;
-                    break;
-                }
-                if (g_bottledWaterDirtyForms[i] && g_bottledWaterDirtyForms[i]->GetFormID() == baseObjectFormID) {
-                    type = i;
-                    tier = 1;
-                    break;
-                }
-                if (g_bottledWaterFoulForms[i] && g_bottledWaterFoulForms[i]->GetFormID() == baseObjectFormID) {
-                    type = i;
-                    tier = 2;
-                    break;
-                }
-            }
-
-            if (type < 0) {
-                return false;
-            }
-
-            if (IsAlreadyQuenched()) {
-                auto* sameBottle = tier == 0 ? g_bottledWaterForms[type] : tier == 1 ? g_bottledWaterDirtyForms[type] : g_bottledWaterFoulForms[type];
-                AddTrackedBottle(player, sameBottle, 1);
-                QueueInventoryMenuRefresh();
-                TearsWidget::ShowNotification(Localization::Get("$TOK_AlreadyQuenched").c_str());
-                TearsWidget::Refresh();
-                return true;
-            }
-
-            AddTrackedBottle(player, g_emptyReusableBottles[type], 1);
-            WaterNeedManager::GetSingleton()->Drink(std::clamp(Settings::g_bottleQuench, 15.0f, 75.0f));
-            if (tier > 0) {
-                RollDirtyDisease(player, tier == 2);
-            }
-            QueueInventoryMenuRefresh();
-
-            ShowStateNotification();
-            return true;
-        }
-
-        bool HandleEmptyBottleClick(RE::PlayerCharacter* player, RE::FormID baseObjectFormID) {
-            for (int i = 0; i < 3; ++i) {
-                if (g_emptyReusableBottles[i] && g_emptyReusableBottles[i]->GetFormID() == baseObjectFormID) {
-                    AddTrackedBottle(player, g_emptyReusableBottles[i], 1);
-                    QueueInventoryMenuRefresh();
-                    if (Settings::g_fillMethod == Settings::FillMethod::Item) {
-                        FillFromItem(player, nullptr);
+        bool HandleWaterDrink(RE::PlayerCharacter* player, const RE::TESBoundObject* drink) {
+            for (int water = kClean; water < kWaterTotal; ++water) {
+                for (int i = 0; i < 3; ++i) {
+                    if (drink == g_skins[water][i]) {
+                        DrinkWater(player, i < 2 ? g_skins[water][i + 1] : g_emptySkin, Settings::g_drinkAmount, water);
                         return true;
                     }
-                    TearsWidget::ShowNotification(Localization::Get("$TOK_BottleEmpty").c_str());
-                    return true;
+                }
+                for (int i = 0; i < BOTTLE_TYPES; ++i) {
+                    if (drink == g_bottles[water][i]) {
+                        DrinkWater(player, g_emptyBottles[i], Settings::g_bottleQuench, water);
+                        return true;
+                    }
                 }
             }
             return false;
         }
 
-        void HandleAlcoholBottleReturn(RE::PlayerCharacter* player, RE::FormID baseObjectFormID) {
+        void ReturnAlcoholBottle(RE::PlayerCharacter* player, RE::AlchemyItem* drink) {
             if (!Settings::g_reuseBottles) {
                 return;
             }
 
-            auto* drink = RE::TESForm::LookupByID<RE::AlchemyItem>(baseObjectFormID);
-            if (!drink) {
-                return;
-            }
-
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < BOTTLE_TYPES; ++i) {
                 if (drink->HasKeywordByEditorID(ALCOHOL_KEYWORD_EDITOR_IDS[i])) {
-                    if (AddTrackedBottle(player, g_emptyReusableBottles[i], 1)) {
-                        QueueInventoryMenuRefresh();
-                    }
+                    Give(player, g_emptyBottles[i], 1);
+                    SKSE::GetTaskInterface()->AddTask(RefreshInventoryMenu);
                     return;
                 }
             }
         }
-    }
 
+        void SyncEnableGlobals(bool enabled) {
+            if (auto* global = RE::TESForm::LookupByEditorID<RE::TESGlobal>("IvyEnableMod")) {
+                global->value = enabled ? 1.0f : 0.0f;
+            }
+            if (auto* global = RE::TESForm::LookupByEditorID<RE::TESGlobal>("IvyLeveledListEnable")) {
+                global->value = enabled ? 0.0f : 100.0f;
+            }
+        }
+    }
 
     void Initialize() {
-        g_trackedBottleForms.fill(nullptr);
-        g_dirtyBottleForms.fill(nullptr);
-        g_foulBottleForms.fill(nullptr);
-        g_emptyReusableBottles.fill(nullptr);
-        g_bottledWaterForms.fill(nullptr);
-        g_bottledWaterDirtyForms.fill(nullptr);
-        g_bottledWaterFoulForms.fill(nullptr);
-        g_pendingStartingBottleGrant = false;
-        g_loggedLookupFailure = false;
-        ResolveWaterskinForms(true, false);
+        for (int water = kClean; water < kWaterTotal; ++water) {
+            for (int i = 0; i < 3; ++i) {
+                g_skins[water][i] = GetForm<RE::AlchemyItem>(SKIN_FORM_IDS[water][i]);
+            }
+            for (int i = 0; i < BOTTLE_TYPES; ++i) {
+                g_bottles[water][i] = GetForm<RE::AlchemyItem>(BOTTLE_FORM_IDS[water][i]);
+            }
+        }
+        for (int i = 0; i < BOTTLE_TYPES; ++i) {
+            g_emptyBottles[i] = GetForm<RE::AlchemyItem>(EMPTY_BOTTLE_FORM_IDS[i]);
+        }
+
+        g_emptySkin = GetForm<RE::AlchemyItem>(EMPTY_SKIN_FORM_ID);
+        if (!g_emptySkin) {
+            logger::error("[WaterskinUtils] {} is not loaded, there are no waterskins.", Settings::PLUGIN_NAME);
+        }
     }
 
-    void TryFill(RE::TESBoundObject* skin) {
+    void TryFill() {
         auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!WaterNeedManager::GetSingleton()->IsSystemEnabled() || !player || !EnsureWaterskinFormsReady() || !CanFill(player)) {
+        if (!WaterNeedManager::GetSingleton()->IsSystemEnabled() || !CanFill(player)) {
             return;
         }
 
-        if (g_fillAnimationActive.exchange(true)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_fillActive && now - g_fillStart < FILL_TIMEOUT) {
             return;
         }
 
         auto* camera = RE::PlayerCamera::GetSingleton();
-        const bool wasFirstPerson = camera->IsInFirstPerson();
-        if (wasFirstPerson) {
+        g_fillDone = false;
+        g_fillWasFirstPerson = camera->IsInFirstPerson();
+        g_fillStart = now;
+        g_fillActive = true;
+        if (g_fillWasFirstPerson) {
             camera->ForceThirdPerson();
         }
-        PlayIdleOnPlayer(RE::TESForm::LookupByID<RE::TESIdleForm>(IDLE_PICKUP_GROUND_FORM_ID));
-
-        std::thread([skin, wasFirstPerson] {
-            auto* task = SKSE::GetTaskInterface();
-            std::this_thread::sleep_for(1s);
-            task->AddTask([skin] { CommitWaterskinFill(skin); });
-            std::this_thread::sleep_for(1s);
-            task->AddTask([] { PlayIdleOnPlayer(RE::TESForm::LookupByID<RE::TESIdleForm>(IDLE_STOP_LOOSE_FORM_ID)); });
-            std::this_thread::sleep_for(1s);
-            if (wasFirstPerson) {
-                task->AddTask([] { RE::PlayerCamera::GetSingleton()->ForceFirstPerson(); });
-            }
-            g_fillAnimationActive.store(false);
-        }).detach();
+        if (!PlayIdleOnPlayer(RE::TESForm::LookupByID<RE::TESIdleForm>(IDLE_PICKUP_GROUND_FORM_ID))) {
+            FinishFill();
+        }
     }
 
-    bool TryFillFromActivator(RE::TESObjectREFR* activatedRef, RE::TESObjectREFR* actionRef) {
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player || actionRef != player || !activatedRef) {
-            return false;
-        }
-
-        auto* base = activatedRef->GetBaseObject();
-        if (!IsRefillActivatorBase(base)) {
-            return false;
-        }
-
-        return TryFillImpl();
-    }
-
-    bool IsNearWater() {
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player) {
-            return false;
-        }
-
-        if (player->IsInWater()) {
-            return true;
-        }
-
-        auto* cell = player->GetParentCell();
-        if (!cell) {
-            return false;
-        }
-
-        bool found = false;
-        cell->ForEachReferenceInRange(player->GetPosition(), Settings::WATER_SCAN_RADIUS, [&](RE::TESObjectREFR* reference) {
-            auto* base = reference ? reference->GetBaseObject() : nullptr;
-            if (!base) {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-
-            if (base->GetFormType() == RE::FormType::Water) {
-                found = true;
-                return RE::BSContainer::ForEachResult::kStop;
-            }
-
-            const auto* name = base->GetName();
-            if (IsRefillActivatorBase(base) || !name || !*name) {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-
-            const std::string_view text(name);
-            if (text.find("Water") != std::string_view::npos || text.find("River") != std::string_view::npos || text.find("Stream") != std::string_view::npos || text.find("Well") != std::string_view::npos || text.find("Lake") != std::string_view::npos || text.find("Pond") != std::string_view::npos) {
-                found = true;
-                return RE::BSContainer::ForEachResult::kStop;
-            }
-            return RE::BSContainer::ForEachResult::kContinue;
-        });
-
-        return found;
-    }
-
-    void QueueStartingWaterskin() { g_pendingStartingBottleGrant = true; }
-
-    void CancelPendingStartingWaterskin() { g_pendingStartingBottleGrant = false; }
-
-    void SyncFillPower() {
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player) {
+    // not always on the main thread
+    void OnPlayerAnimation(const RE::BSFixedString& tag) {
+        if (!g_fillActive) {
             return;
         }
 
+        static const RE::BSFixedString pickUp("PickUp");
+        static const RE::BSFixedString idleStop("IdleStop");
+        if (tag == pickUp) {
+            SKSE::GetTaskInterface()->AddTask(FillNow);
+        } else if (tag == idleStop) {
+            SKSE::GetTaskInterface()->AddTask(FinishFill);
+        }
+    }
+
+    void OnMenuClosed() {
+        if (g_fillQueued) {
+            SKSE::GetTaskInterface()->AddTask(StartQueuedFill);
+        }
+    }
+
+    void CancelFill() {
+        g_fillActive = false;
+        g_fillQueued = false;
+    }
+
+    void TryFillFromActivator(RE::TESObjectREFR* activatedRef, RE::TESObjectREFR* actionRef) {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!activatedRef || actionRef != player || !IsRefillActivatorBase(activatedRef->GetBaseObject())) {
+            return;
+        }
+
+        auto* manager = WaterNeedManager::GetSingleton();
+        if (!manager->IsSystemEnabled()) {
+            return;
+        }
+
+        RefillEverything(player);
+        if (!IsAlreadyQuenched()) {
+            manager->Drink(100.0f);
+        }
+        ShowStage();
+    }
+
+    // false keeps the item, the game never starts using it
+    bool AllowDrink(RE::AlchemyItem* drink) {
+        if (!TearsWidget::IsInGameSession() || !IsWaterItem(drink)) {
+            return true;
+        }
+
+        if (!WaterNeedManager::GetSingleton()->IsSystemEnabled()) {
+            return false;
+        }
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        const bool emptySkin = drink == g_emptySkin;
+        const bool emptyBottle = IsEmptyBottle(drink);
+
+        if (Settings::g_fillMethod == Settings::FillMethod::Item) {
+            if (emptyBottle || emptySkin || (player->IsInWater() && IsRefillableSkin(drink, GetRiverWater()))) {
+                FillFromItem(player);
+                return false;
+            }
+        }
+
+        if (emptySkin) {
+            Localization::Show("$TOK_WaterskinEmpty");
+            return false;
+        }
+
+        if (emptyBottle) {
+            Localization::Show("$TOK_BottleEmpty");
+            return false;
+        }
+
+        if (IsAlreadyQuenched()) {
+            Localization::Show("$TOK_AlreadyQuenched");
+            return false;
+        }
+
+        return true;
+    }
+
+    void OnDrink(RE::AlchemyItem* drink) {
+        auto* manager = WaterNeedManager::GetSingleton();
+        if (!TearsWidget::IsInGameSession() || !manager->IsSystemEnabled()) {
+            return;
+        }
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (HandleWaterDrink(player, drink)) {
+            return;
+        }
+
+        ReturnAlcoholBottle(player, drink);
+
+        if (!drink->HasKeywordByEditorID(HYDRATING_DRINK_KEYWORD_EDITOR_ID)) {
+            return;
+        }
+
+        if (IsAlreadyQuenched()) {
+            Localization::Show("$TOK_AlreadyQuenched");
+            return;
+        }
+
+        manager->Drink(HYDRATING_DRINK_AMOUNT);
+        ShowStage();
+    }
+
+    void RestoreStoredOrGiveDefaultBottle() {
+        auto* manager = WaterNeedManager::GetSingleton();
+        if (!manager->IsSystemEnabled()) {
+            return;
+        }
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        const auto stored = manager->GetStoredBottleCounts();
+        const auto items = GetStoredItems();
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            Give(player, items[i], stored[i]);
+        }
+        manager->SetStoredBottleCounts({});
+
+        if (!HasAnySkin(player)) {
+            Give(player, g_skins[kClean][0], 1);
+            Localization::Show("$TOK_ReceivedWaterskin");
+        }
+
+        manager->SetLastGameTime(RE::Calendar::GetSingleton()->GetCurrentGameTime());
+        TearsWidget::Refresh();
+    }
+
+    void SetSystemEnabled(bool enabled) {
+        auto* manager = WaterNeedManager::GetSingleton();
+        manager->SetSystemEnabled(enabled);
+
+        if (enabled) {
+            RestoreStoredOrGiveDefaultBottle();
+        } else {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            const auto items = GetStoredItems();
+            StoredCounts stored{};
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                stored[i] = TakeAll(player, items[i]);
+            }
+            manager->SetStoredBottleCounts(stored);
+        }
+
+        SyncWithSystem();
+        TearsWidget::Refresh();
+        SurvivalWidgets::Refresh();
+    }
+
+    void SyncWithSystem() {
+        SyncEnableGlobals(WaterNeedManager::GetSingleton()->IsSystemEnabled());
+        SyncFillPower();
+        SyncDirtyWater();
+    }
+
+    void SyncFillPower() {
         static auto* power = GetForm<RE::SpellItem>(FILL_POWER_FORM_ID);
         if (!power) {
             return;
         }
 
+        auto* player = RE::PlayerCharacter::GetSingleton();
         const bool shouldHave = Settings::g_fillMethod == Settings::FillMethod::Power && WaterNeedManager::GetSingleton()->IsSystemEnabled();
         const bool hasIt = player->HasSpell(power);
 
@@ -793,150 +604,5 @@ namespace WaterskinUtils {
         if (auto* global = RE::TESForm::LookupByEditorID<RE::TESGlobal>(DIRTY_WATER_ENABLED_GLOBAL_EDITOR_ID)) {
             global->value = enabled ? 1.0f : 0.0f;
         }
-    }
-
-    void SyncEnableGlobals(bool enabled) {
-        if (auto* global = RE::TESForm::LookupByEditorID<RE::TESGlobal>("IvyEnableMod")) {
-            global->value = enabled ? 1.0f : 0.0f;
-        }
-        if (auto* global = RE::TESForm::LookupByEditorID<RE::TESGlobal>("IvyLeveledListEnable")) {
-            global->value = enabled ? 0.0f : 100.0f;
-        }
-    }
-
-    void OnInGameSessionReady() {
-        EnsureWaterskinFormsReady();
-        SyncFillPower();
-        SyncDirtyWater();
-
-        const bool systemEnabled = WaterNeedManager::GetSingleton()->IsSystemEnabled();
-
-        SyncEnableGlobals(systemEnabled);
-
-        if (!g_pendingStartingBottleGrant) {
-            return;
-        }
-
-        RestoreStoredOrGiveDefaultBottle();
-    }
-
-    void OnObjectEquipped(RE::FormID baseObjectFormID, RE::TESObjectREFR* actorRef) {
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player || actorRef != player) {
-            return;
-        }
-
-        if (!TearsWidget::IsInGameSession()) {
-            return;
-        }
-
-        if (!WaterNeedManager::GetSingleton()->IsSystemEnabled()) {
-            if (auto* item = FindWaterItem(baseObjectFormID)) {
-                AddTrackedBottle(player, item, 1);
-                QueueInventoryMenuRefresh();
-            }
-            return;
-        }
-
-        if (EnsureWaterskinFormsReady(false)) {
-            if (Settings::g_fillMethod == Settings::FillMethod::Item) {
-                auto* skin = FindRefillableSkinByID(baseObjectFormID);
-                if (skin && (skin == g_trackedBottleForms[3] || IsNearWater())) {
-                    AddTrackedBottle(player, skin, 1);
-                    QueueInventoryMenuRefresh();
-                    FillFromItem(player, skin);
-                    return;
-                }
-            }
-
-            const auto trackedBottleIndex = FindTrackedBottleIndexByFormID(baseObjectFormID);
-
-            if (trackedBottleIndex.has_value()) {
-                if (*trackedBottleIndex >= g_trackedBottleForms.size() - 1) {
-                    AddTrackedBottle(player, g_trackedBottleForms.back(), 1);
-                    QueueInventoryMenuRefresh();
-                    TearsWidget::ShowNotification(Localization::Get("$TOK_WaterskinEmpty").c_str());
-                    TearsWidget::Refresh();
-                    return;
-                }
-
-                if (IsAlreadyQuenched()) {
-                    AddTrackedBottle(player, g_trackedBottleForms[*trackedBottleIndex], 1);
-                    QueueInventoryMenuRefresh();
-                    TearsWidget::ShowNotification(Localization::Get("$TOK_AlreadyQuenched").c_str());
-                    TearsWidget::Refresh();
-                    return;
-                }
-
-                if (!AddTrackedBottle(player, g_trackedBottleForms[*trackedBottleIndex + 1], 1)) {
-                    TearsWidget::ShowNotification(Localization::Get("$TOK_CouldNotDrink").c_str());
-                    return;
-                }
-
-                WaterNeedManager::GetSingleton()->Drink(Settings::g_drinkAmount);
-                QueueInventoryMenuRefresh();
-
-                ShowStateNotification();
-                return;
-            }
-
-            if (HandleDirtyDrink(player, baseObjectFormID)) {
-                return;
-            }
-
-            if (HandleBottledWaterDrink(player, baseObjectFormID)) {
-                return;
-            }
-
-            if (HandleEmptyBottleClick(player, baseObjectFormID)) {
-                return;
-            }
-
-            HandleAlcoholBottleReturn(player, baseObjectFormID);
-        }
-
-        TryDrinkFromHydratingDrink(baseObjectFormID);
-    }
-
-    void SetSystemEnabled(bool enabled) {
-        auto* manager = WaterNeedManager::GetSingleton();
-        EnsureWaterskinFormsReady(false);
-        if (manager->IsSystemEnabled() == enabled) {
-            return;
-        }
-
-        auto* player = RE::PlayerCharacter::GetSingleton();
-
-        if (enabled) {
-            manager->SetSystemEnabled(true);
-            RestoreStoredOrGiveDefaultBottle();
-        } else {
-            g_pendingStartingBottleGrant = false;
-            std::array<std::int32_t, 4> removedBottleCounts{};
-
-            if (player) {
-                for (std::size_t i = 0; i < g_trackedBottleForms.size(); ++i) {
-                    if (!g_trackedBottleForms[i]) {
-                        continue;
-                    }
-
-                    const auto count = player->GetItemCount(g_trackedBottleForms[i]);
-                    if (count > 0) {
-                        removedBottleCounts[i] = count;
-                        player->RemoveItem(g_trackedBottleForms[i], count, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-                    }
-                }
-            }
-
-            manager->SetStoredBottleCounts(removedBottleCounts);
-            manager->SetSystemEnabled(false);
-        }
-
-        SyncEnableGlobals(enabled);
-
-        SyncFillPower();
-        SyncDirtyWater();
-        TearsWidget::Refresh();
-        SurvivalWidgets::Refresh();
     }
 }

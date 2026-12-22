@@ -6,6 +6,7 @@
 
 namespace ImGui = ImGuiMCP;
 
+#include "Hooks.h"
 #include "Menu.h"
 #include "Settings.h"
 #include "SurvivalWidgets.h"
@@ -20,8 +21,11 @@ namespace {
     constexpr ImGui::ImVec4 GOLD_GRAB{0.90f, 0.76f, 0.42f, 1.00f};
     constexpr ImGui::ImVec4 SEP_LINE{0.55f, 0.46f, 0.26f, 0.45f};
 
+    // the key setting that takes the next key press
+    std::uint32_t* s_bindingKey = nullptr;
+
     void PollKeyCapture() {
-        if (!TearsWidget::IsAwaitingBinding()) return;
+        if (!s_bindingKey) return;
 
         auto* keyboard = RE::BSInputDeviceManager::GetSingleton()->GetKeyboard();
         if (!keyboard) return;
@@ -30,7 +34,11 @@ namespace {
         const auto& keys = keyboard->GetRuntimeData().curState;
         for (std::uint32_t key = 1; key < std::size(keys); ++key) {
             if (keys[key] & 0x80) {
-                TearsWidget::CaptureBindingKey(key);
+                if (key != RE::BSKeyboardDevice::Key::kEscape) {
+                    *s_bindingKey = key;
+                    Settings::SaveToINI();
+                }
+                s_bindingKey = nullptr;
                 return;
             }
         }
@@ -101,6 +109,19 @@ namespace {
         return changed;
     }
 
+    void KeybindRow(const char* label, const char* cancelLabel, const char* rebindLabel, std::uint32_t& key) {
+        const bool waiting = s_bindingKey == &key;
+        RowLabel(label);
+        ImGui::TextUnformatted(waiting ? "press a key..." : Settings::GetKeyName(key).c_str());
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (waiting) {
+            if (ImGui::Button(cancelLabel)) s_bindingKey = nullptr;
+        } else {
+            if (ImGui::Button(rebindLabel)) s_bindingKey = &key;
+        }
+    }
+
     // the HUD stage is wider than 1280x720 on ultrawide, so its left edge goes negative
     RE::GRectF GetStageRect() {
         auto movie = RE::UI::GetSingleton()->GetMovieView(RE::HUDMenu::MENU_NAME);
@@ -125,11 +146,11 @@ void __stdcall UI::RenderSystem() {
 
     Heading("System");
     if (BeginSettingsTable("system_tbl")) {
-        if (CheckboxRow("Enable Tears of Kyne", "##enable", Settings::g_enableTears) && !Settings::g_enableTearsWithSM) {
-            WaterskinUtils::SetSystemEnabled(Settings::g_enableTears);
-            TearsWidget::Refresh();
+        const bool enableChanged = CheckboxRow("Enable Tears of Kyne", "##enable", Settings::g_enableTears);
+        const bool syncChanged = CheckboxRow("Sync with Survival Mode", "##syncsm", Settings::g_enableTearsWithSM);
+        if (enableChanged || syncChanged) {
+            SKSE::GetTaskInterface()->AddTask(Hooks::SyncSystemState);
         }
-        CheckboxRow("Sync with Survival Mode", "##syncsm", Settings::g_enableTearsWithSM);
         ImGui::EndTable();
     }
 
@@ -149,18 +170,17 @@ void __stdcall UI::RenderGameplay() {
             if (ImGui::Combo("##difficulty", &lockedSel, lockedNames, 2)) {
                 Settings::ApplyDifficulty(lockedSel == 1 ? Settings::Difficulty::VeryHard : Settings::Difficulty::Hard);
                 Settings::SaveToINI();
-                TearsWidget::Refresh();
             }
             ImGui::TextColored(GOLD_DIM, "Locked to Hard / Very Hard by Perk Gate.");
         } else if (ImGui::Combo("##difficulty", &difficulty, Settings::DIFFICULTY_NAMES, 4)) {
             Settings::ApplyDifficulty(static_cast<Settings::Difficulty>(std::clamp(difficulty, 0, 3)));
             Settings::SaveToINI();
-            TearsWidget::Refresh();
         }
 
         CheckboxRow("Pause Needs in Jail", "##jail", Settings::g_pauseNeedsInJail);
         if (CheckboxRow("No Thirst as Vampire", "##vampire", Settings::g_disableForVampire)) {
             TearsWidget::Refresh();
+            SKSE::GetTaskInterface()->AddTask(Hooks::SyncSystemState);
         }
         CheckboxRow("Death by Dehydration", "##deathdehydration", Settings::g_deathByDehydration);
         if (Settings::g_deathByDehydration) {
@@ -175,12 +195,9 @@ void __stdcall UI::RenderGameplay() {
 
     Heading("Perk Gate");
     if (BeginSettingsTable("perk_tbl")) {
-        if (CheckboxRow("Enable Perk Gate", "##perkgate", Settings::g_enablePerkGate)) {
-            if (Settings::g_enablePerkGate && Settings::g_difficulty != Settings::Difficulty::Hard && Settings::g_difficulty != Settings::Difficulty::VeryHard) {
-                Settings::ApplyDifficulty(Settings::Difficulty::Hard);
-                Settings::SaveToINI();
-            }
-            TearsWidget::Refresh();
+        if (CheckboxRow("Enable Perk Gate", "##perkgate", Settings::g_enablePerkGate) && Settings::g_enablePerkGate && Settings::g_difficulty < Settings::Difficulty::Hard) {
+            Settings::ApplyDifficulty(Settings::Difficulty::Hard);
+            Settings::SaveToINI();
         }
         CheckboxRow("Use Kyne's Embrace Global", "##perkglobal", Settings::g_useKynesEmbraceGlobal);
         if (!Settings::g_useKynesEmbraceGlobal) {
@@ -201,15 +218,15 @@ void __stdcall UI::RenderGameplay() {
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         Settings::SaveToINI();
-        Settings::g_perkFormsDirty.store(true);
+        SKSE::GetTaskInterface()->AddTask(Settings::ParsePerkForms);
     }
 
-    ImGui::TextColored(GOLD_DIM, "%d / %d Perk Parsed", Settings::GetParsedPerkCount(), Settings::GetRequestedPerkCount());
+    ImGui::TextColored(GOLD_DIM, "%d / 1 Perk Parsed", Settings::HasGatePerk() ? 1 : 0);
 
     Heading("Dirty Water");
     if (BeginSettingsTable("dirty_tbl")) {
         if (CheckboxRow("Enable Dirty Water", "##enabledirty", Settings::g_enableDirtyWater)) {
-            WaterskinUtils::SyncDirtyWater();
+            SKSE::GetTaskInterface()->AddTask(WaterskinUtils::SyncDirtyWater);
         }
         if (Settings::g_enableDirtyWater) {
             PercentSliderRow("River Sickness Chance", "##risklow", Settings::g_riskLow, 0.0f, 100.0f);
@@ -296,39 +313,21 @@ void __stdcall UI::RenderUIKeybind() {
         RowLabel("Fill Method");
         if (ImGui::Combo("##fillmethod", &fillMethod, Settings::FILL_METHOD_NAMES, 3)) {
             Settings::g_fillMethod = static_cast<Settings::FillMethod>(fillMethod);
-            if (Settings::g_fillMethod != Settings::FillMethod::Hotkey) TearsWidget::CancelBinding();
+            if (Settings::g_fillMethod != Settings::FillMethod::Hotkey) s_bindingKey = nullptr;
             Settings::SaveToINI();
-            WaterskinUtils::SyncFillPower();
+            SKSE::GetTaskInterface()->AddTask(WaterskinUtils::SyncFillPower);
         }
         ImGui::TextColored(GOLD_DIM, "%s", fillMethodHints[static_cast<int>(Settings::g_fillMethod)]);
 
-        const bool useHotkey = Settings::g_fillMethod == Settings::FillMethod::Hotkey;
-        const bool awaitingFill = TearsWidget::IsAwaitingBinding() && TearsWidget::GetPendingBinding() == "fill";
-        RowLabel("Drink / Fill at Water");
-        if (!useHotkey) {
-            ImGui::TextUnformatted(Settings::g_fillMethod == Settings::FillMethod::Power ? "Using Power" : "Using Waterskin");
+        if (Settings::g_fillMethod == Settings::FillMethod::Hotkey) {
+            KeybindRow("Drink / Fill at Water", "Cancel##fill", "Rebind##fill", Settings::g_fillKey);
         } else {
-            ImGui::TextUnformatted(awaitingFill ? "press a key..." : Settings::GetKeyName(Settings::g_fillKey).c_str());
-        }
-        if (useHotkey) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            if (awaitingFill) {
-                if (ImGui::Button("Cancel##fill")) TearsWidget::CancelBinding();
-            } else {
-                if (ImGui::Button("Rebind##fill")) TearsWidget::BeginBinding("fill");
-            }
+            RowLabel("Drink / Fill at Water");
+            ImGui::TextUnformatted(Settings::g_fillMethod == Settings::FillMethod::Power ? "Using Power" : "Using Waterskin");
         }
 
-        const bool awaitingToggle = TearsWidget::IsAwaitingBinding() && TearsWidget::GetPendingBinding() == "togglewidget";
-        RowLabel("Toggle Widget");
-        ImGui::TextUnformatted(awaitingToggle ? "press a key..." : Settings::GetKeyName(Settings::g_toggleWidgetKey).c_str());
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        if (awaitingToggle) {
-            if (ImGui::Button("Cancel##toggle")) TearsWidget::CancelBinding();
-        } else {
-            if (ImGui::Button("Rebind##toggle")) TearsWidget::BeginBinding("togglewidget");
+        KeybindRow("Toggle Widget", "Cancel##toggle", "Rebind##toggle", Settings::g_toggleWidgetKey);
+        if (s_bindingKey != &Settings::g_toggleWidgetKey) {
             ImGui::SameLine();
             if (ImGui::Button("Unbind##toggle")) {
                 Settings::g_toggleWidgetKey = 0;

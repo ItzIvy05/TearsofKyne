@@ -1,41 +1,34 @@
 #include "Serialization.h"
 
-#include "Menu.h"
 #include "Manager.h"
-
-#include <atomic>
-
-namespace {
-    std::atomic_bool g_loadedSaveData = false;
-}
+#include "Menu.h"
 
 namespace Serialization {
-    void OnSave(SKSE::SerializationInterface* serialization)
-    {
+    namespace {
+        constexpr std::size_t OLD_STORED_COUNT = 4;  // before version 4
+    }
+
+    void OnSave(SKSE::SerializationInterface* serialization) {
         if (!serialization->OpenRecord(Settings::SERIAL_RECORD, Settings::SERIAL_VER)) {
             logger::error("[Serialization] Failed to open save record.");
             return;
         }
 
         const auto* manager = WaterNeedManager::GetSingleton();
-        const auto level = manager->GetLevel();
-        const auto lastGameTime = manager->GetLastGameTime();
-        const auto systemEnabled = manager->IsSystemEnabled();
+        serialization->WriteRecordData(manager->GetLevel());
+        serialization->WriteRecordData(manager->GetLastGameTime());
+        serialization->WriteRecordData(manager->IsSystemEnabled());
         const auto storedBottleCounts = manager->GetStoredBottleCounts();
-        const auto hoursWithoutDrink = manager->GetHoursWithoutDrink();
-
-        serialization->WriteRecordData(level);
-        serialization->WriteRecordData(lastGameTime);
-        serialization->WriteRecordData(systemEnabled);
-        for (const auto count : storedBottleCounts) {
-            serialization->WriteRecordData(count);
+        for (std::size_t i = 0; i < OLD_STORED_COUNT; ++i) {
+            serialization->WriteRecordData(storedBottleCounts[i]);
         }
-        serialization->WriteRecordData(hoursWithoutDrink);
+        serialization->WriteRecordData(manager->GetHoursWithoutDrink());
+        for (std::size_t i = OLD_STORED_COUNT; i < storedBottleCounts.size(); ++i) {
+            serialization->WriteRecordData(storedBottleCounts[i]);
+        }
     }
 
-    void OnLoad(SKSE::SerializationInterface* serialization)
-    {
-        g_loadedSaveData.store(false);
+    void OnLoad(SKSE::SerializationInterface* serialization) {
         std::uint32_t type = 0;
         std::uint32_t version = 0;
         std::uint32_t length = 0;
@@ -48,7 +41,7 @@ namespace Serialization {
             float level = 0.0f;
             float lastGameTime = -1.0f;
             bool systemEnabled = true;
-            std::array<std::int32_t, 4> storedBottleCounts{};
+            StoredCounts storedBottleCounts{};
             float hoursWithoutDrink = 0.0f;
 
             serialization->ReadRecordData(level);
@@ -56,8 +49,8 @@ namespace Serialization {
 
             if (version >= 2) {
                 serialization->ReadRecordData(systemEnabled);
-                for (auto& count : storedBottleCounts) {
-                    serialization->ReadRecordData(count);
+                for (std::size_t i = 0; i < OLD_STORED_COUNT; ++i) {
+                    serialization->ReadRecordData(storedBottleCounts[i]);
                 }
             }
 
@@ -65,35 +58,20 @@ namespace Serialization {
                 serialization->ReadRecordData(hoursWithoutDrink);
             }
 
-            g_loadedSaveData.store(true);
+            if (version >= 4) {
+                for (std::size_t i = OLD_STORED_COUNT; i < storedBottleCounts.size(); ++i) {
+                    serialization->ReadRecordData(storedBottleCounts[i]);
+                }
+            }
 
-            WaterNeedManager::GetSingleton()->ForceSet(level);
-            WaterNeedManager::GetSingleton()->SetLastGameTime(lastGameTime);
-            WaterNeedManager::GetSingleton()->SetSystemEnabled(systemEnabled);
-            WaterNeedManager::GetSingleton()->SetStoredBottleCounts(storedBottleCounts);
-            WaterNeedManager::GetSingleton()->SetHoursWithoutDrink(hoursWithoutDrink);
+            g_hasSaveData = true;
+            WaterNeedManager::GetSingleton()->Restore(level, systemEnabled, storedBottleCounts, hoursWithoutDrink);
         }
     }
 
-    void OnRevert(SKSE::SerializationInterface*)
-    {
-        g_loadedSaveData.store(false);
-        WaterNeedManager::GetSingleton()->ForceSet(0.0f);
-        WaterNeedManager::GetSingleton()->SetLastGameTime(-1.0f);
-        WaterNeedManager::GetSingleton()->SetSystemEnabled(true);
-        WaterNeedManager::GetSingleton()->ClearStoredBottleCounts();
-        WaterNeedManager::GetSingleton()->SetHoursWithoutDrink(0.0f);
-        TearsWidget::EndGameSession(false);
-        TearsWidget::Refresh();
-    }
-
-    void ResetLoadState()
-    {
-        g_loadedSaveData.store(false);
-    }
-
-    bool HasLoadedSaveData()
-    {
-        return g_loadedSaveData.load();
+    void OnRevert(SKSE::SerializationInterface*) {
+        g_hasSaveData = false;
+        WaterNeedManager::GetSingleton()->Restore(0.0f, true, {}, 0.0f);
+        TearsWidget::ResetSession();
     }
 }
